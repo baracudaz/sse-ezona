@@ -55,8 +55,24 @@ Found by inspecting the eZóna web app; there is no public documentation.
 | `invoice/v1/balance?commodityType=ELECTRICITY` | Outstanding amount and overpayment |
 | `invoice/v1?periodFrom=&periodTo=&commodityType=` | Invoices and advance schedules |
 | `invoice/v1/{invoiceId}` | Invoice detail, including `endPrices` and the cost breakdown |
+| `delivery-point/v1/{id}/consumption` | Billed consumption per settlement period; `enabledOperations` lists `PROFILE_DATA` when profile data exists |
+| `delivery-point/v1/{id}/consumption/profile-measurement?periodFrom=&periodTo=&losses=true` | 15-minute profile data (see below) |
+
+Profile data, as seen in December 2026 (`custom_components/sse_ezona/profile.py` has the response shape):
+
+- Each value is the average power in kW over a quarter hour, so its energy is value / 4 kWh. Slots are labelled with local `HH:MM` and no offset; the DST days haven't been seen yet, and the parser's handling of them is an assumption.
+- `periodTo` is inclusive. A range of up to 31 days returns the preliminary series (`preConsumption`, from OKTE); a longer one returns only the final series (`consumption`) up to the end of the previous month. The final series hasn't been seen with data yet; this comes from [stullko/hacs-sse-energy](https://github.com/stullko/hacs-sse-energy).
+- The gateway's firewall rejects (HTML "request rejected" page) any range whose `periodTo` is about two months back or more, even a short one: on 2026-12-02 an end of 2026-09-01 was rejected, 2026-10-31 accepted. A range ending today is accepted at any length (two years tested), so the integration fetches the final series as one range ending today.
+- eZóna doesn't say when the high tariff applies. For IMS meters, SSD doesn't publish it either (its e-mail reply of 2026-12-02 gave the standard D5 VT hours: 00:00–02:00, 10:00–11:00, 15:00–16:00, every day). So the cost uses VT hours entered by the user, else the standard hours of the point's distribution tariff (`distribution.distrTariff`, `distrCompany`, `meteringType` in `delivery-point/v1/{id}`; only SSD D5 IMS is known), else the VT share of the billed consumption.
+- `losses=false` returns empty lists; `losses=true` or no parameter returns the data.
+- A range without data returns `200` with empty lists. A range of only today failed in the browser without a readable status, so failures are skipped and retried the next day.
+- When yesterday's data appears is unknown. While it is missing, the coordinator fetches only the recent (31-day) range again every 3 hours, at most 4 times after each daily fetch (`PROFILE_RETRY_INTERVAL`, `PROFILE_RETRIES`). The debug log says when a retry found it, which shows when eZóna publishes.
 
 For 2026 invoices, `endPrices` can be the price *without* the targeted energy aid (31.24 €/MWh excl. VAT lower for eligible households), while the invoice PDF shows the billed price with aid.
+
+## Names and translations
+
+Home Assistant names entities in the server language (Settings → System → General), not in each user's profile language, so a server set to English shows English sensor names even to a user with a Slovak profile. External statistics aren't translated at all; `statistic_name` in `coordinator.py` picks Slovak or English by the server language when it writes them. `en.json` stays English.
 
 ## Contributing
 

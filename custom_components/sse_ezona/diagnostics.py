@@ -15,7 +15,12 @@ from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import HomeAssistant
 
 from . import SseEzonaConfigEntry
-from .const import CONF_DELIVERY_POINTS, CONF_ENERGY_AID
+from .const import (
+    CONF_DELIVERY_POINTS,
+    CONF_ENERGY_AID,
+    CONF_PROFILE_IMPORT,
+    CONF_VT_HOURS,
+)
 
 TO_REDACT = [CONF_USERNAME, CONF_PASSWORD]
 
@@ -44,6 +49,13 @@ async def async_get_config_entry_diagnostics(
             "billed_consumption": (
                 asdict(point.billed_consumption) if point.billed_consumption else None
             ),
+            # Counts and dates only: the statistic ID contains the EIC.
+            "profile_data": point.profile_data,
+            "tariff_mix": point.tariff_mix,
+            "distributor": point.distributor,
+            "distribution_tariff": point.distribution_tariff,
+            "metering_type": point.metering_type,
+            "profile": asdict(point.profile) if point.profile else None,
             "prices": {
                 band: {k: v for k, v in asdict(price).items() if k != "invoice_id"}
                 for band, price in point.prices.items()
@@ -56,6 +68,16 @@ async def async_get_config_entry_diagnostics(
         modes = options[CONF_ENERGY_AID]
         options[CONF_ENERGY_AID] = [
             modes.get(point_id) for point_id in (data.delivery_points if data else ())
+        ]
+    if CONF_VT_HOURS in options:
+        hours = options[CONF_VT_HOURS]
+        options[CONF_VT_HOURS] = [
+            hours.get(point_id) for point_id in (data.delivery_points if data else ())
+        ]
+    if CONF_PROFILE_IMPORT in options:
+        enabled = options[CONF_PROFILE_IMPORT]
+        options[CONF_PROFILE_IMPORT] = [
+            point_id in enabled for point_id in (data.delivery_points if data else ())
         ]
     return {
         "entry_data": async_redact_data(dict(entry.data), TO_REDACT),

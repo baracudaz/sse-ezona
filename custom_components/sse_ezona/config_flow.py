@@ -40,11 +40,14 @@ from .const import (
     CONF_DELIVERY_POINTS,
     CONF_ENERGY_AID,
     CONF_ENERGY_AID_AMOUNT,
+    CONF_PROFILE_IMPORT,
+    CONF_VT_HOURS,
     DOMAIN,
     ENERGY_AID_AUTO,
     ENERGY_AID_MODES,
 )
-from .coordinator import electricity_points, point_label
+from .coordinator import electricity_points, point_label, standard_vt_hours
+from .profile import parse_vt_hours
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -83,11 +86,17 @@ ENERGY_AID_AMOUNT_SELECTOR = NumberSelector(
 )
 
 
-def _points_schema(available: dict[str, str], selected: list[str]) -> vol.Schema:
+def _points_schema(
+    available: dict[str, str],
+    selected: list[str],
+    key: str = CONF_DELIVERY_POINTS,
+    required: bool = True,
+) -> vol.Schema:
     """Return a form for picking delivery points, ``selected`` ticked."""
+    marker = vol.Required if required else vol.Optional
     return vol.Schema(
         {
-            vol.Required(CONF_DELIVERY_POINTS, default=selected): SelectSelector(
+            marker(key, default=selected): SelectSelector(
                 SelectSelectorConfig(
                     options=[
                         SelectOptionDict(value=point_id, label=label)
@@ -218,12 +227,13 @@ class SseEzonaConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 class SseEzonaOptionsFlow(OptionsFlowWithReload):
-    """Change which delivery points are added and whether the aid applies."""
+    """Change the delivery points, the energy aid and the consumption import."""
 
     def __init__(self) -> None:
         """Start without a selection."""
         self._available: dict[str, str] = {}
         self._selected: list[str] = []
+        self._data: dict[str, Any] = {}
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
@@ -279,7 +289,8 @@ class SseEzonaOptionsFlow(OptionsFlowWithReload):
             )
             if amount is not None:
                 data[CONF_ENERGY_AID_AMOUNT] = float(amount)
-            return self.async_create_entry(data=data)
+            self._data = data
+            return await self.async_step_profile_import()
 
         fields: dict[Any, Any] = {
             vol.Required(
@@ -302,4 +313,105 @@ class SseEzonaOptionsFlow(OptionsFlowWithReload):
         )
         return self.async_show_form(
             step_id="energy_aid", data_schema=vol.Schema(fields)
+        )
+
+    async def async_step_profile_import(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Choose the delivery points whose consumption is imported.
+
+        Only points for which eZóna offers profile data are listed; without
+        any, the step is skipped and the earlier choice kept.
+        """
+        enabled = [
+            point_id
+            for point_id in self.config_entry.options.get(CONF_PROFILE_IMPORT) or []
+            if point_id in self._selected
+        ]
+        coordinator = self.config_entry.runtime_data
+        offered = {
+            point_id: self._available.get(point_id, point_id)
+            for point_id in self._selected
+            if (point := coordinator.data.delivery_points.get(point_id)) is not None
+            and point.profile_data
+        }
+        if user_input is not None or not offered:
+            if user_input is not None:
+                # Keep points eZóna doesn't offer right now as they were.
+                enabled = [p for p in enabled if p not in offered] + list(
+                    user_input.get(CONF_PROFILE_IMPORT) or []
+                )
+            self._data[CONF_PROFILE_IMPORT] = enabled
+            return await self.async_step_vt_hours()
+
+        return self.async_show_form(
+            step_id="profile_import",
+            data_schema=_points_schema(
+                offered,
+                [p for p in enabled if p in offered],
+                CONF_PROFILE_IMPORT,
+                # Ticking none turns the import off.
+                required=False,
+            ),
+        )
+
+    async def async_step_vt_hours(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Enter the high tariff hours of two-rate points with the import on.
+
+        Only they need them, for the cost of the imported consumption. A
+        field starts with the distributor's standard hours if the tariff has
+        known ones. The fields are named by the points' labels, as in the
+        energy aid step.
+        Without such points, the step is skipped and earlier entries kept.
+        """
+        stored: dict[str, str] = {
+            point_id: text
+            for point_id, text in (
+                self.config_entry.options.get(CONF_VT_HOURS) or {}
+            ).items()
+            if point_id in self._selected
+        }
+        points = self.config_entry.runtime_data.data.delivery_points
+        labels = {
+            point_id: self._available.get(point_id, point_id)
+            for point_id in self._data.get(CONF_PROFILE_IMPORT) or []
+            if (point := points.get(point_id)) is not None
+            and {"VT", "NT"} <= set(point.prices)
+        }
+        if not labels:
+            return self.async_create_entry(data={**self._data, CONF_VT_HOURS: stored})
+
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            for point_id, label in labels.items():
+                text = str(user_input.get(label) or "").strip()
+                try:
+                    parse_vt_hours(text)
+                except ValueError:
+                    errors[label] = "invalid_vt_hours"
+                    continue
+                if text:
+                    stored[point_id] = text
+                else:
+                    stored.pop(point_id, None)
+            if not errors:
+                return self.async_create_entry(
+                    data={**self._data, CONF_VT_HOURS: stored}
+                )
+
+        fields = {
+            vol.Optional(
+                label,
+                description={
+                    "suggested_value": (user_input or {}).get(label)
+                    or stored.get(point_id)
+                    or standard_vt_hours(points[point_id])
+                },
+            ): TextSelector()
+            for point_id, label in labels.items()
+        }
+        return self.async_show_form(
+            step_id="vt_hours", data_schema=vol.Schema(fields), errors=errors
         )

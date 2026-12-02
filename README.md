@@ -18,7 +18,28 @@ Každé vybrané odberné miesto elektriny je v Home Assistante samostatné zari
 - **Posledná faktúra**: celková suma s DPH, nedoplatok/preplatok (preplatok je záporný) a dátum splatnosti
 - **Fakturovaná spotreba VT a NT** (kWh), pri jednotarifnej sadzbe **Fakturovaná spotreba JT**: spotreba za posledné zúčtovacie obdobie; atribúty `period_from` a `period_to` udávajú obdobie. Slúži na porovnanie s odpočtami elektromera, napríklad zo [SSD IMS](https://github.com/baracudaz/ssd-ims). Nejde o meranie, preto sa nezobrazuje v paneli **Energie**.
 
-Údaje sa načítavajú raz denne.
+Údaje sa načítavajú raz denne. Ak je zapnutý import spotreby a údaje za včerajšok v eZóne ešte nie sú, integrácia ich skúsi načítať znova každé 3 hodiny, najviac štyrikrát.
+
+### Import spotreby (voliteľný)
+
+Ak eZóna pri odbernom mieste poskytuje 15-minútové profilové údaje (v eZóne **Spotreba** → **Profilové merania**), integrácia ich môže importovať do hodinových štatistík pre panel **Energie**. Import je predvolene vypnutý.
+
+![Hodinová spotreba a náklady v paneli Energie](artifacts/screenshots/energy-day.png)
+
+- Zapína sa pre každé odberné miesto zvlášť po kliknutí na **Konfigurovať** pri vašom účte, v kroku **Import spotreby**. Krok sa zobrazí len vtedy, keď eZóna profilové údaje aspoň pri jednom vybranom odbernom mieste poskytuje.
+- Štatistika sa volá `sse_ezona:<eic>_consumption` (EIC malými písmenami). V paneli Energie ju pridáte v časti **Nastavenia** → **Energie** → **Elektrická sieť** → **Pridať sieťové pripojenie** ako **Energia dovážaná zo siete**. Pri **Typ merania výkonu** nechajte **Žiadny snímač výkonu**.
+- Náklady sú v štatistike `sse_ezona:<eic>_cost` (EUR). V tom istom dialógu zvoľte pri **Sledovanie nákladov** možnosť **Použiť entitu sledujúcu celkové náklady** a vyberte ju. Možnosti s aktuálnou alebo fixnou cenou Home Assistant pri importovanej štatistike neponúka.
+- Každá hodina sa oceňuje koncovou cenou platnou v tej hodine (z histórie snímačov **Koncová cena**). eZóna nevie, kedy platí vysoká tarifa, preto pri dvojtarifnej sadzbe:
+  - ak v kroku **Časy vysokej tarify** zadáte časy VT (napr. `00:00-02:00, 10:00-11:00, 15:00-16:00`), hodiny v nich sa ocenia cenou VT a ostatné cenou NT. Časy vám poskytne distribútor;
+  - ak časy nezadáte, integrácia použije štandardné časy distribučnej sadzby, ak ich pozná. Sadzbu a typ merania zistí z eZóny. Zatiaľ pozná len sadzbu D5 v oblasti SSD pri inteligentnom meracom systéme (IMS), ktorý neriadi HDO: VT 00:00–02:00, 10:00–11:00 a 15:00–16:00 každý deň (podľa SSD). Tieto časy sú v kroku predvyplnené;
+  - inak sa každá hodina ocení zmiešanou cenou podľa pomeru VT/NT vo fakturovanej spotrebe zúčtovacieho obdobia, do ktorého patrí (rovnako ako v SSD IMS). Súčet za obdobie potom zodpovedá, hodinové náklady sú len približné.
+- Údaje prichádzajú s oneskorením jeden deň alebo viac. Kým údaje za včerajšok chýbajú, integrácia sa ich pokúsi načítať každé 3 hodiny, najviac štyrikrát za deň. Najprv prídu predbežné údaje (OKTE). Keď eZóna poskytne konečné údaje, integrácia nimi predbežné nahradí a hodinové hodnoty prepíše.
+- Pri prvom zapnutí sa načíta až rok dozadu, ak eZóna také staré údaje má.
+- **Ak spotrebu toho istého odberného miesta už importujete od distribútora**, napríklad cez [SSD IMS](https://github.com/baracudaz/ssd-ims), import nezapínajte — v paneli Energie by sa spotreba započítala dvakrát. Import je určený najmä pre odberné miesta mimo oblasti SSD.
+
+<img src="artifacts/screenshots/options-import.png" alt="Krok Import spotreby" width="450"> <img src="artifacts/screenshots/options-vt-hours.png" alt="Krok Časy vysokej tarify" width="450">
+
+<img src="artifacts/screenshots/energy-grid.png" alt="Sieťové pripojenie so štatistikou spotreby a nákladov" width="400">
 
 ### Ako sa počíta koncová cena
 
@@ -52,7 +73,7 @@ Pre SSE už existujú dve komunitné integrácie (pozri [Podobné projekty](#pod
 - **Koncová cena, nie len cena silovej elektriny**: koncová cena VT/NT (alebo JT) vrátane distribúcie, regulovaných poplatkov a DPH, po odpočítaní adresnej energopomoci, ak na ňu máte nárok.
 - **Ceny ako zdroj pre výpočet nákladov**: cenové senzory sú určené na výpočet hodinových nákladov v [integrácii SSD IMS](https://github.com/baracudaz/ssd-ims) alebo kdekoľvek inde v Home Assistante; Home Assistant si uchováva ich históriu, takže zmena ceny platí od hodiny, keď nastala.
 - **Všetky odberné miesta účtu** v jednom nastavení.
-- **Spotrebu neduplikuje**: priebeh spotreby pochádza od distribútora (pre oblasť SSD integrácia SSD IMS). Funguje teda aj vtedy, keď eZóna profilové údaje nesprístupňuje, a nezávisí od toho, kto je váš dodávateľ.
+- **Spotrebu neduplikuje**: priebeh spotreby predvolene pochádza od distribútora (pre oblasť SSD integrácia SSD IMS). Funguje teda aj vtedy, keď eZóna profilové údaje nesprístupňuje. Kde ich eZóna poskytuje, môžete [import spotreby](#import-spotreby-voliteľný) zapnúť pre jednotlivé odberné miesta.
 - **Plánované rozšírenia**: [samoodpočty z údajov SSD IMS](https://github.com/baracudaz/sse-ezona/issues/14), [odhad vyúčtovania](https://github.com/baracudaz/sse-ezona/issues/15), [kontrola faktúr](https://github.com/baracudaz/sse-ezona/issues/16) a [plánované odstávky](https://github.com/baracudaz/sse-ezona/issues/17).
 
 ## Podobné projekty
@@ -64,8 +85,8 @@ Pre SSE už existujú dve komunitné integrácie (pozri [Podobné projekty](#pod
 
 Majte na pamäti:
 
-- **Spotreba v oboch projektoch závisí od profilových údajov v eZóne**, ktoré SSE nesprístupňuje pre všetky odberné miesta. Ak v eZóne v časti **Spotreba** nemáte k odbernému miestu profilové (15-minútové) údaje, spotrebu z eZóny nezískate — použite údaje od distribútora.
-- Táto integrácia a Isiala/ha-sse-ezona používajú rovnakú doménu `sse_ezona`, preto ich nemožno mať nainštalované súčasne.
+- **Spotreba v oboch projektoch aj v tejto integrácii závisí od profilových údajov v eZóne**, ktoré SSE nesprístupňuje pre všetky odberné miesta. Ak v eZóne v časti **Spotreba** nemáte k odbernému miestu profilové (15-minútové) údaje, spotrebu z eZóny nezískate — použite údaje od distribútora.
+- Táto integrácia a Isiala/ha-sse-ezona používajú rovnakú doménu `sse_ezona`, preto ich nemožno mať nainštalované súčasne. Obe nazývajú štatistiku spotreby `sse_ezona:<eic>_consumption`; po prechode z Isiala/ha-sse-ezona by mal import spotreby nadviazať na existujúcu štatistiku.
 
 ## Inštalácia
 
@@ -99,7 +120,7 @@ Ak ste integráciu nainštalovali cez HACS pred verziou 2026.11, nemusíte nič 
 4. Zadajte používateľské meno (e-mail) a heslo k účtu SSE eZóna
 5. Vyberte odberné miesta, ktoré chcete pridať (ak má účet len jedno, tento krok sa preskočí)
 
-Výber odberných miest a nárok na energopomoc môžete neskôr zmeniť tlačidlom **Konfigurovať** pri položke vášho účtu v integrácii.
+Výber odberných miest, nárok na energopomoc a import spotreby môžete neskôr zmeniť tlačidlom **Konfigurovať** pri položke vášho účtu v integrácii.
 
 Ak eZóna neskôr heslo odmietne (napríklad po jeho zmene), Home Assistant vás vyzve na opätovné prihlásenie.
 

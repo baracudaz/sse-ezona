@@ -102,10 +102,22 @@
             }
           }
         }
+      },
+      "profile_import": {
+        "title": "Consumption import",
+        "description": "Choose the delivery points whose 15-minute consumption from eZóna (Profilové merania) is imported into hourly statistics for the Energy dashboard. Only points for which eZóna offers this data are listed. The data arrives a day or more late. If you already import the same consumption from your distributor, for example with SSD IMS, don't turn this on, or it is counted twice in the Energy dashboard.",
+        "data": {
+          "profile_import": "Delivery points"
+        }
+      },
+      "vt_hours": {
+        "title": "High tariff hours",
+        "description": "For the cost of the imported consumption, enter the high tariff (VT) hours of each two-rate delivery point as comma-separated ranges on whole hours, e.g. 00:00-02:00, 10:00-11:00, 15:00-16:00. Every other hour is low tariff (NT). eZóna doesn't know them; your distributor does. Where the integration knows the standard hours of the point's distribution tariff, the field is filled in. Leave a field empty to use those standard hours, or, without them, to price every hour with a VT/NT mix from the last bills."
       }
     },
     "error": {
-      "no_selection": "Choose at least one delivery point."
+      "no_selection": "Choose at least one delivery point.",
+      "invalid_vt_hours": "Use whole-hour ranges like 00:00-02:00, separated by commas."
     },
     "abort": {
       "not_loaded": "The integration isn't loaded. Fix the problem shown for it first."
