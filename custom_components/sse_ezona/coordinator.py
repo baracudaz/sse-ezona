@@ -20,19 +20,40 @@ Neither half includes the targeted energy aid, which lowers the supply price
 of eligible households (``ENERGY_AID_EUR_PER_MWH``). eZóna says whether a point
 is eligible (``general.stateGrant.available``) but not by how much, so the
 amount comes from the built-in table, and the user can override both.
+
+Consumption
+-----------
+For points where the user turns it on, the 15-minute profile data is imported
+into long-term statistics (see ``profile`` and ``statistics``). Each day two
+kinds of range are fetched: a 31-day one for the preliminary series and a
+longer one for the final series, which replaces the preliminary days. The days
+are archived, and the hours are rewritten from the start of the 31-day range,
+or from an earlier day that changed.
+
+The cost of each hour is written next to it. eZóna doesn't say which hours
+are high tariff. If the user entered them for a point, each hour gets the VT
+or NT price. Otherwise it is priced like ``ssd_ims`` does: a two-rate hour costs
+``share × VT + (1 − share) × NT``, where ``share`` is the VT part of the billed
+consumption of the settlement period the hour falls in (the latest period for
+hours after it). The prices are the hourly means of this integration's own
+price sensors from long-term statistics, so a price change applies from its
+hour on; before the first recorded hour, the earliest known price applies.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import CALLBACK_TYPE, HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
@@ -49,6 +70,8 @@ from .const import (
     CONF_DELIVERY_POINTS,
     CONF_ENERGY_AID,
     CONF_ENERGY_AID_AMOUNT,
+    CONF_PROFILE_IMPORT,
+    CONF_VT_HOURS,
     DEFAULT_VAT_RATE,
     DOMAIN,
     ENERGY_AID_AUTO,
@@ -56,10 +79,31 @@ from .const import (
     ENERGY_AID_ON,
     INVOICE_LOOKBACK,
     INVOICE_LOOKBACK_WINDOWS,
+    METERING_TYPE_IMS,
     MONTHLY_FEE_PRICE_NAME,
+    OPERATION_PROFILE_DATA,
     PRICE_BANDS,
+    PROFILE_BACKFILL_DAYS,
+    PROFILE_RETRIES,
+    PROFILE_RETRY_INTERVAL,
+    PROFILE_SHORT_MAX_DAYS,
+    PROFILE_TZ,
+    STANDARD_VT_HOURS,
     STORAGE_VERSION,
     UPDATE_INTERVAL,
+)
+from .profile import (
+    PriceHistory,
+    merge_days,
+    parse_profile,
+    parse_vt_hours,
+    vt_share_at,
+)
+from .statistics import (
+    async_import,
+    async_import_cost,
+    async_price_points,
+    statistic_id,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -96,6 +140,16 @@ class BilledConsumption:
     period_to: date | None
     bands: dict[str, float]
     total: float | None
+
+
+@dataclass
+class ProfileStatus:
+    """What the profile archive of one delivery point holds."""
+
+    days: int
+    final_days: int
+    first_day: date | None
+    last_day: date | None
 
 
 @dataclass
@@ -137,6 +191,16 @@ class DeliveryPoint:
     invoice: Invoice | None = None
     billed_consumption: BilledConsumption | None = None
     prices: dict[str, Price] = field(default_factory=dict)
+    # Whether eZóna offers 15-minute profile data for the point.
+    profile_data: bool = False
+    # Distributor, distribution tariff (e.g. "D5") and metering type.
+    distributor: str | None = None
+    distribution_tariff: str | None = None
+    metering_type: str | None = None
+    # ``(from, to, VT share)`` of each billed settlement period, by date.
+    tariff_mix: list[tuple[date, date, float | None]] = field(default_factory=list)
+    # Set when the profile import is on for the point.
+    profile: ProfileStatus | None = None
 
 
 @dataclass
@@ -233,6 +297,99 @@ def parse_consumption(data: dict[str, Any] | None) -> BilledConsumption | None:
         bands=bands,
         total=_kwh(electricity.get("total")),
     )
+
+
+def has_profile_data(consumption: dict[str, Any] | None) -> bool:
+    """Return whether ``enabledOperations`` offers profile data."""
+    operations = (consumption or {}).get("enabledOperations")
+    return isinstance(operations, list) and OPERATION_PROFILE_DATA in operations
+
+
+def profile_status(days: dict[str, dict[str, Any]]) -> ProfileStatus:
+    """Summarise a profile archive."""
+    keys = list(days)
+    return ProfileStatus(
+        days=len(keys),
+        final_days=sum(1 for day in days.values() if day.get("final")),
+        first_day=_date(keys[0]) if keys else None,
+        last_day=_date(keys[-1]) if keys else None,
+    )
+
+
+def profile_windows(
+    today: date,
+    archive: dict[str, dict[str, Any]],
+    minimal: date | None,
+    backfilled: bool = True,
+) -> list[tuple[date, date]]:
+    """Return the date ranges to fetch for one point.
+
+    A short range of the last 31 days for the preliminary series, and a long
+    range ending today for the final series (the firewall rejects long ranges
+    ending earlier): from the first day of the month before last,
+    a year back until that has been fetched once (``backfilled``), or back to
+    the last archived day after a long outage. eZóna's earliest date for the
+    account (``minimal``) limits how far back.
+    """
+    month = today.replace(day=1)
+    long_from = (month - timedelta(days=1)).replace(day=1)
+    long_from = (long_from - timedelta(days=1)).replace(day=1)
+    if not archive or not backfilled:
+        long_from = today - timedelta(days=PROFILE_BACKFILL_DAYS)
+    elif (last := _date(max(archive))) is not None and last < long_from:
+        long_from = max(last, today - timedelta(days=PROFILE_BACKFILL_DAYS))
+    if minimal is not None:
+        long_from = max(long_from, minimal)
+    # Up to 31 days would return the preliminary series instead; days before
+    # any data just come back empty.
+    long_from = min(long_from, today - timedelta(days=PROFILE_SHORT_MAX_DAYS))
+    short = (today - timedelta(days=PROFILE_SHORT_MAX_DAYS - 1), today)
+    return [short, (long_from, today)]
+
+
+# Names of the imported statistics. Home Assistant doesn't translate the names
+# of external statistics; like the entity names, they are Slovak, the language
+# of nearly all eZóna customers.
+STATISTIC_NAMES = {"consumption": "spotreba", "cost": "náklady"}
+
+
+def statistic_name(label: str, kind: str) -> str:
+    """Return the name of a point's ``consumption`` or ``cost`` statistic."""
+    return f"SSE eZóna {label} {STATISTIC_NAMES[kind]}"
+
+
+def standard_vt_hours(point: DeliveryPoint) -> str | None:
+    """Return the distributor's standard VT hours of the point, if known."""
+    if point.metering_type != METERING_TYPE_IMS:
+        return None
+    return STANDARD_VT_HOURS.get((point.distributor, point.distribution_tariff))
+
+
+def parse_tariff_mix(
+    data: dict[str, Any] | None,
+) -> list[tuple[date, date, float | None]]:
+    """Return the VT share of the billed consumption of each settlement period.
+
+    ``None`` for a period without consumption; single-rate periods are left
+    out, as they have no share.
+    """
+    mix: list[tuple[date, date, float | None]] = []
+    for item in (data or {}).get("consumption") or []:
+        electricity = _value(item, "electricity")
+        period_from = _date(_value(item, "periodFrom"))
+        period_to = _date(_value(item, "periodTo"))
+        if (
+            not isinstance(electricity, dict)
+            or period_from is None
+            or period_to is None
+        ):
+            continue
+        vt = _kwh(electricity.get("highTariff"))
+        nt = _kwh(electricity.get("lowTariff"))
+        if vt is None or nt is None:
+            continue
+        mix.append((period_from, period_to, vt / (vt + nt) if vt + nt > 0 else None))
+    return sorted(mix)
 
 
 def parse_energy_aid(detail: dict[str, Any]) -> tuple[bool | None, date | None]:
@@ -405,7 +562,11 @@ def compute_prices(
 
 
 class SseEzonaCoordinator(DataUpdateCoordinator[AccountData]):
-    """Log in once a day, fetch everything, log out."""
+    """Log in once a day, fetch everything, log out.
+
+    If yesterday's profile data isn't there yet, fetch only that again a few
+    times during the day.
+    """
 
     config_entry: ConfigEntry
 
@@ -425,15 +586,39 @@ class SseEzonaCoordinator(DataUpdateCoordinator[AccountData]):
             hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}"
         )
         self._stored: dict[str, Any] | None = None
+        # The profile archive is kept apart: it grows, prices change daily.
+        self._profile_store: Store[dict[str, Any]] = Store(
+            hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}.profile"
+        )
+        self._profiles: dict[str, Any] | None = None
         # Invoice details don't change once issued.
         self._invoice_cache: dict[str, dict[str, Any]] = {}
+        # eZóna allows one session per account: never log in twice at once.
+        self._session_lock = asyncio.Lock()
+        self._minimal: date | None = None
+        self._retries_left = 0
+        self._unsub_retry: CALLBACK_TYPE | None = None
+
+    async def async_shutdown(self) -> None:
+        """Cancel a pending profile retry."""
+        self._cancel_retry()
+        await super().async_shutdown()
+
+    def _cancel_retry(self) -> None:
+        if self._unsub_retry is not None:
+            self._unsub_retry()
+            self._unsub_retry = None
 
     async def _async_update_data(self) -> AccountData:
         if self._stored is None:
             self._stored = await self._store.async_load() or {}
+        if self._profiles is None:
+            self._profiles = await self._profile_store.async_load() or {}
+        received: dict[str, dict[str, Any]] = {}
+        self._cancel_retry()
         try:
-            async with self.api.logged_in_session():
-                data = await self._fetch()
+            async with self._session_lock, self.api.logged_in_session():
+                data = await self._fetch(received)
         except (SseEzonaAuthError, SseEzonaUnsupportedLoginError) as err:
             raise ConfigEntryAuthFailed(str(err)) from err
         except SseEzonaError as err:
@@ -465,9 +650,202 @@ class SseEzonaCoordinator(DataUpdateCoordinator[AccountData]):
                 point, points_state.get(point.id, {}), now, aid
             )
         await self._store.async_save(self._stored)
+        await self._import_profiles(data, received)
+        self._retries_left = PROFILE_RETRIES
+        self._schedule_retry(data)
         return data
 
-    async def _fetch(self) -> AccountData:
+    def _missing_yesterday(self, data: AccountData) -> bool:
+        """Return whether a point with the import on lacks yesterday's data."""
+        assert self._profiles is not None
+        yesterday = (dt_util.now(PROFILE_TZ).date() - timedelta(days=1)).isoformat()
+        return any(
+            yesterday not in (self._profiles.get(point.id, {}).get("days") or {})
+            for point in self._profile_points(data.delivery_points)
+        )
+
+    def _schedule_retry(self, data: AccountData) -> None:
+        """Fetch the profile data again later if yesterday is still missing."""
+        self._cancel_retry()
+        if self._retries_left <= 0 or not self._missing_yesterday(data):
+            return
+        self._unsub_retry = async_call_later(
+            self.hass, PROFILE_RETRY_INTERVAL, self._async_retry_profiles
+        )
+
+    async def _async_retry_profiles(self, _now: datetime) -> None:
+        """Fetch and import only the recent profile data."""
+        self._unsub_retry = None
+        data = self.data
+        if data is None:
+            return
+        self._retries_left -= 1
+        received: dict[str, dict[str, Any]] = {}
+        try:
+            async with self._session_lock, self.api.logged_in_session():
+                await self._fetch_profiles(
+                    data.delivery_points, self._minimal, received, recent_only=True
+                )
+        except SseEzonaError as err:
+            # The daily fetch handles errors, including a failed login.
+            _LOGGER.debug("Profile data retry failed: %s", err)
+        else:
+            await self._import_profiles(data, received)
+            self.async_update_listeners()
+        _LOGGER.debug(
+            "Profile data retry done, yesterday %s",
+            "still missing" if self._missing_yesterday(data) else "arrived",
+        )
+        self._schedule_retry(data)
+
+    def _profile_points(self, points: dict[str, DeliveryPoint]) -> list[DeliveryPoint]:
+        """Return the points whose profile data is to be imported."""
+        enabled = self.config_entry.options.get(CONF_PROFILE_IMPORT) or []
+        return [
+            point
+            for point_id, point in points.items()
+            if point_id in enabled and point.profile_data
+        ]
+
+    async def _fetch_profiles(
+        self,
+        points: dict[str, DeliveryPoint],
+        minimal: date | None,
+        received: dict[str, dict[str, Any]],
+        recent_only: bool = False,
+    ) -> None:
+        """Fetch the profile data of the points with the import on.
+
+        A failed range is skipped: the rest still updates, and the next day
+        fetches it again. The year back of the first import is repeated until
+        all its ranges have answered. A retry (``recent_only``) asks only for
+        the recent range, which brings the newest days.
+        """
+        assert self._profiles is not None
+        today = dt_util.now(PROFILE_TZ).date()
+        for point in self._profile_points(points):
+            state = self._profiles.setdefault(point.id, {})
+            archive = state.get("days") or {}
+            backfilled = bool(state.get("backfilled"))
+            windows = profile_windows(today, archive, minimal, backfilled)
+            if recent_only:
+                windows = windows[:1]
+            failed = False
+            days: dict[str, dict[str, Any]] = {}
+            for first, last in windows:
+                try:
+                    response = await self.api.get_profile_measurement(
+                        point.id, first.isoformat(), last.isoformat()
+                    )
+                except SseEzonaError as err:
+                    _LOGGER.debug(
+                        "No profile data for %s days: %s", (last - first).days + 1, err
+                    )
+                    failed = True
+                    continue
+                for key, day in parse_profile(response).items():
+                    # Final days win, whichever range they came from.
+                    if key not in days or day["final"]:
+                        days[key] = day
+            received[point.id] = days
+            if not failed and not recent_only:
+                state["backfilled"] = True
+
+    async def _import_profiles(
+        self, data: AccountData, received: dict[str, dict[str, Any]]
+    ) -> None:
+        """Archive the received days and write them into statistics."""
+        assert self._profiles is not None
+        today = dt_util.now(PROFILE_TZ).date()
+        recent_from = (today - timedelta(days=PROFILE_SHORT_MAX_DAYS - 1)).isoformat()
+        save = False
+        for point in self._profile_points(data.delivery_points):
+            state = self._profiles.setdefault(point.id, {})
+            days, changed = merge_days(
+                state.get("days") or {}, received.get(point.id) or {}
+            )
+            state["days"] = days
+            point.profile = profile_status(days)
+            # Rewrite the recent range every day, so hours lost before the
+            # recorder committed them are written again.
+            write_from = min(changed or recent_from, recent_from)
+            label = point.name or point.eic or point.id
+            written = await async_import(
+                self.hass,
+                statistic_id(point.eic or point.id),
+                statistic_name(label, "consumption"),
+                state,
+                write_from,
+            )
+            _LOGGER.debug("Wrote %s hours of profile data", written)
+            price = await self._hourly_price(point)
+            if price is not None:
+                written = await async_import_cost(
+                    self.hass,
+                    statistic_id(point.eic or point.id, "cost"),
+                    statistic_name(label, "cost"),
+                    state,
+                    write_from,
+                    price,
+                )
+                _LOGGER.debug("Wrote %s hours of profile costs", written)
+            save = True
+        if save:
+            await self._profile_store.async_save(self._profiles)
+
+    async def _hourly_price(
+        self, point: DeliveryPoint
+    ) -> Callable[[datetime, date], float | None] | None:
+        """Return the €/kWh incl. VAT of an hour of the point, or ``None``.
+
+        A two-rate point uses its VT hours from the options, else the
+        distributor's standard ones for its tariff, else the VT share of the
+        billed consumption. ``None`` while the point has no
+        price, or for a two-rate point with neither.
+        """
+        registry = er.async_get(self.hass)
+        histories: dict[str, PriceHistory] = {}
+        for band, current in point.prices.items():
+            entity_id = registry.async_get_entity_id(
+                "sensor", DOMAIN, f"{point.id}_price_{band.lower()}"
+            )
+            points = await async_price_points(self.hass, entity_id) if entity_id else []
+            histories[band] = PriceHistory(current.value, points)
+
+        if "VT" in histories and "NT" in histories:
+            vt, nt, mix = histories["VT"], histories["NT"], point.tariff_mix
+            vt_text = (self.config_entry.options.get(CONF_VT_HOURS) or {}).get(
+                point.id
+            ) or standard_vt_hours(point)
+            vt_hours = None
+            if vt_text:
+                try:
+                    vt_hours = parse_vt_hours(vt_text)
+                except ValueError:
+                    _LOGGER.warning("Ignoring invalid VT hours: %s", vt_text)
+            if vt_hours:
+
+                def by_hour(hour: datetime, day: date) -> float:
+                    local = hour.astimezone(PROFILE_TZ).hour
+                    return (vt if local in vt_hours else nt).at(hour)
+
+                return by_hour
+            if vt_share_at(mix, dt_util.now().date()) is None:
+                return None
+
+            def blended(hour: datetime, day: date) -> float | None:
+                share = vt_share_at(mix, day)
+                if share is None:
+                    return None
+                return share * vt.at(hour) + (1 - share) * nt.at(hour)
+
+            return blended
+        if len(histories) == 1:
+            (single,) = histories.values()
+            return lambda hour, day: single.at(hour)
+        return None
+
+    async def _fetch(self, received: dict[str, dict[str, Any]]) -> AccountData:
         api = self.api
         info = await api.get_user_info()
         available = electricity_points(info)
@@ -500,6 +878,13 @@ class SseEzonaCoordinator(DataUpdateCoordinator[AccountData]):
                 advance_frequency=_value(point_info, "advancedPayment", "frequency"),
                 supply_prices=parse_supply_prices(detail),
                 billed_consumption=parse_consumption(consumption),
+                profile_data=has_profile_data(consumption),
+                tariff_mix=parse_tariff_mix(consumption),
+                distributor=_value(detail, "distribution", "distrCompany", "value"),
+                distribution_tariff=_value(
+                    detail, "distribution", "distrTariff", "description"
+                ),
+                metering_type=_value(detail, "distribution", "meteringType", "value"),
             )
             (
                 points[point_id].energy_aid_eligible,
@@ -507,6 +892,11 @@ class SseEzonaCoordinator(DataUpdateCoordinator[AccountData]):
             ) = parse_energy_aid(detail)
 
         await self._attach_invoices(points)
+        minimal = _date(
+            _value(info, "parameters", "consumption", "filterMinimalDateFrom")
+        )
+        self._minimal = minimal
+        await self._fetch_profiles(points, minimal, received)
         return AccountData(
             delivery_points=points,
             available={raw["id"]: point_label(raw) for raw in available},

@@ -7,7 +7,15 @@ from __future__ import annotations
 
 import copy
 from contextlib import asynccontextmanager
+from datetime import date
 from typing import Any
+
+from homeassistant.util import dt as dt_util
+
+from custom_components.sse_ezona.api import (
+    SseEzonaConnectionError,
+    SseEzonaGatewayRejectedError,
+)
 
 POINT_TWO_RATE = "ELECTRICITY_24ZSS0000000001A"
 POINT_SINGLE_RATE = "ELECTRICITY_24ZSS0000000002B"
@@ -212,6 +220,11 @@ class FakeApi:
         self.user_info = copy.deepcopy(USER_INFO)
         self.consumption_fail: Exception | None = None
         self.logins = 0
+        # Profile data per point: ``{"pre": [days], "final": [days]}``.
+        self.profiles: dict[str, dict[str, list[dict[str, Any]]]] = {}
+        self.profile_requests: list[tuple[str, str, str]] = []
+        self.profile_fail: Exception | None = None
+        self.profile_fail_ranges: set[tuple[str, str]] = set()
 
     @asynccontextmanager
     async def logged_in_session(self):
@@ -250,3 +263,60 @@ class FakeApi:
     async def get_invoice(self, invoice_id: str) -> dict[str, Any]:
         self.invoice_requests.append(invoice_id)
         return copy.deepcopy(self.invoice_details[invoice_id])
+
+    async def get_profile_measurement(
+        self, point_id: str, period_from: str, period_to: str
+    ) -> dict[str, Any]:
+        """Answer like eZóna: the range length picks the series.
+
+        Up to 31 days (inclusive) returns the preliminary days, a longer range
+        only the final ones; a range without any gets empty lists. Like
+        eZóna's firewall, it rejects ranges ending long ago (seen: rejected
+        92 days back, accepted 32). ``fail_ranges`` lists ranges that fail,
+        like a timeout.
+        """
+        self.profile_requests.append((point_id, period_from, period_to))
+        if self.profile_fail is not None:
+            raise self.profile_fail
+        if (period_from, period_to) in self.profile_fail_ranges:
+            raise SseEzonaConnectionError("Timeout")
+        first, last = date.fromisoformat(period_from), date.fromisoformat(period_to)
+        if (dt_util.now().date() - last).days > 60:
+            raise SseEzonaGatewayRejectedError("Request rejected by the gateway")
+        long = (last - first).days + 1 > 31
+        profile = self.profiles.get(point_id) or {}
+        days = [
+            copy.deepcopy(day)
+            for day in profile.get("final" if long else "pre") or []
+            if period_from <= day["date"] <= period_to
+        ]
+        key = "consumption" if long else "preConsumption"
+        return {
+            "id": point_id,
+            "commodityType": "ELECTRICITY",
+            "enabledOperations": [],
+            "electricity": {
+                "consumption": [],
+                "preConsumption": [],
+                key: days,
+            },
+        }
+
+
+def profile_day(day: str, kw: float | list[float], *, losses: bool = False) -> dict:
+    """Return a profile day of 96 quarter hours, all ``kw`` or the given list."""
+    values = kw if isinstance(kw, list) else [kw] * 96
+    return {
+        "date": day,
+        "losses": losses,
+        "data": [
+            {
+                "value": value,
+                "unit": "kW",
+                "periodFrom": f"{i // 4:02d}:{i % 4 * 15:02d}",
+                "periodTo": f"{i // 4:02d}:{i % 4 * 15 + 14:02d}",
+                "quality": "136",
+            }
+            for i, value in enumerate(values)
+        ],
+    }

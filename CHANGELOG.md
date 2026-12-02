@@ -1,5 +1,14 @@
 # Changelog
 
+## Version 0.5.0
+
+- **New feature**: Optional consumption import per delivery point: eZóna's 15-minute profile data becomes the hourly long-term statistic `sse_ezona:<eic>_consumption` for the Energy dashboard. Off by default; offered only for points where eZóna lists `PROFILE_DATA`. Preliminary days are replaced by final ones once eZóna provides them (not seen yet), and the first import reaches a year back (#31)
+- **New feature**: The consumption import also writes an hourly cost statistic `sse_ezona:<eic>_cost` (EUR) for the Energy dashboard, priced with the end price valid in each hour. Two-rate points use high tariff hours entered in the options, else the standard hours of their distribution tariff detected from eZóna (so far SSD D5 with an IMS meter: 00:00–02:00, 10:00–11:00, 15:00–16:00, as SSD gave them), else the VT/NT mix of the billed settlement period, as SSD IMS does
+- **Maintenance**: The integration depends on the recorder
+- **New feature**: While yesterday's consumption is missing from eZóna, the integration fetches only the recent profile data again every 3 hours, at most 4 times after each daily fetch, so the data appears within hours of eZóna publishing it
+- **New feature**: Sensors and statistics have Slovak names whatever Home Assistant's server language, as nearly all eZóna customers speak Slovak (before, a Home Assistant set to English showed English sensor names)
+- **Docs**: Slovak README explains the consumption import and warns about counting consumption twice with SSD IMS, with screenshots of the options and the Energy panel
+
 ## Version 0.4.1
 
 - **Bug fix**: A delivery point missing from one eZóna response no longer loses its device, history, name and area; devices are only removed when the point is deselected in the options

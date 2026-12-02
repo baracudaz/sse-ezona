@@ -102,10 +102,22 @@
             }
           }
         }
+      },
+      "profile_import": {
+        "title": "Import spotreby",
+        "description": "Vyberte odberné miesta, ktorých 15-minútová spotreba z eZóny (Profilové merania) sa bude importovať do hodinových štatistík pre panel Energie. Zobrazujú sa len odberné miesta, pre ktoré eZóna tieto údaje poskytuje. Údaje prichádzajú s oneskorením jeden deň alebo viac. Ak rovnakú spotrebu už importujete od distribútora, napríklad cez SSD IMS, import nezapínajte, inak sa v paneli Energie započíta dvakrát.",
+        "data": {
+          "profile_import": "Odberné miesta"
+        }
+      },
+      "vt_hours": {
+        "title": "Časy vysokej tarify",
+        "description": "Na výpočet nákladov importovanej spotreby zadajte pre každé dvojtarifné odberné miesto časy vysokej tarify (VT) ako rozsahy na celé hodiny oddelené čiarkou, napr. 00:00-02:00, 10:00-11:00, 15:00-16:00. Ostatné hodiny sú nízka tarifa (NT). eZóna ich nepozná, poskytne vám ich distribútor. Ak integrácia pozná štandardné časy distribučnej sadzby odberného miesta, pole je predvyplnené. Ak pole necháte prázdne, použijú sa tieto štandardné časy, a ak ich integrácia nepozná, každá hodina sa ocení pomerom VT/NT z posledných vyúčtovaní."
       }
     },
     "error": {
-      "no_selection": "Vyberte aspoň jedno odberné miesto."
+      "no_selection": "Vyberte aspoň jedno odberné miesto.",
+      "invalid_vt_hours": "Zadajte rozsahy na celé hodiny, napr. 00:00-02:00, oddelené čiarkou."
     },
     "abort": {
       "not_loaded": "Integrácia nie je načítaná. Najprv vyriešte problém, ktorý pri nej Home Assistant zobrazuje."

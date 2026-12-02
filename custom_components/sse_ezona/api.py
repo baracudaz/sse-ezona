@@ -293,6 +293,20 @@ class SseEzonaApi:
         """Return the billed consumption per billing period of a delivery point."""
         return await self.get(f"delivery-point/v1/{delivery_point_id}/consumption")
 
+    async def get_profile_measurement(
+        self, delivery_point_id: str, period_from: str, period_to: str
+    ) -> dict[str, Any]:
+        """Return the 15-minute profile data between two ISO dates, inclusive.
+
+        The range length picks what comes back: see ``PROFILE_SHORT_MAX_DAYS``.
+        ``losses=false`` returns nothing, so it is always ``true``, as in the
+        web app.
+        """
+        return await self.get(
+            f"delivery-point/v1/{delivery_point_id}/consumption/profile-measurement",
+            params={"periodFrom": period_from, "periodTo": period_to, "losses": "true"},
+        )
+
     async def get_balance(self, commodity_type: str) -> dict[str, Any]:
         """Return the account balance for a commodity (e.g. ``ELECTRICITY``)."""
         return await self.get(

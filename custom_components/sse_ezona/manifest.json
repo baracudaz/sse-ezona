@@ -3,10 +3,11 @@
   "name": "Stredoslovenská energetika (SSE eZóna)",
   "codeowners": ["@baracudaz"],
   "config_flow": true,
+  "dependencies": ["recorder"],
   "documentation": "https://github.com/baracudaz/sse-ezona",
   "integration_type": "service",
   "iot_class": "cloud_polling",
   "issue_tracker": "https://github.com/baracudaz/sse-ezona/issues",
   "requirements": [],
-  "version": "0.4.1"
+  "version": "0.5.0"
 }

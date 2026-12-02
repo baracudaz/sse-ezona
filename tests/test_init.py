@@ -13,6 +13,8 @@ from custom_components.sse_ezona.api import SseEzonaAuthError, SseEzonaConnectio
 from custom_components.sse_ezona.const import (
     CONF_DELIVERY_POINTS,
     CONF_ENERGY_AID,
+    CONF_PROFILE_IMPORT,
+    CONF_VT_HOURS,
     DOMAIN,
 )
 
@@ -235,6 +237,8 @@ async def test_options_change_the_selection(
     assert config_entry.options == {
         CONF_DELIVERY_POINTS: [POINT_SINGLE_RATE],
         CONF_ENERGY_AID: {POINT_SINGLE_RATE: "auto"},
+        CONF_PROFILE_IMPORT: [],
+        CONF_VT_HOURS: {},
     }
     assert config_entry.state is ConfigEntryState.LOADED
     assert not er.async_get(hass).async_get_entity_id(

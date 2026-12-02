@@ -12,6 +12,8 @@ from custom_components.sse_ezona.const import (
     CONF_DELIVERY_POINTS,
     CONF_ENERGY_AID,
     CONF_ENERGY_AID_AMOUNT,
+    CONF_PROFILE_IMPORT,
+    CONF_VT_HOURS,
     DOMAIN,
 )
 from custom_components.sse_ezona.coordinator import parse_energy_aid
@@ -145,6 +147,9 @@ async def test_options_flow_sets_the_aid(
         CONF_DELIVERY_POINTS: [POINT_TWO_RATE, POINT_SINGLE_RATE],
         CONF_ENERGY_AID: {POINT_TWO_RATE: "on", POINT_SINGLE_RATE: "auto"},
         CONF_ENERGY_AID_AMOUNT: 20.0,
+        # No point offers profile data, so that step is skipped.
+        CONF_PROFILE_IMPORT: [],
+        CONF_VT_HOURS: {},
     }
     # Reloaded with the new options.
     assert float(_state(hass, f"{POINT_TWO_RATE}_price_vt").state) == round(
