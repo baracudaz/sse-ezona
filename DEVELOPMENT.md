@@ -70,6 +70,32 @@ Profile data, as seen in December 2026 (`custom_components/sse_ezona/profile.py`
 
 For 2026 invoices, `endPrices` can be the price *without* the targeted energy aid (31.24 €/MWh excl. VAT lower for eligible households), while the invoice PDF shows the billed price with aid.
 
+## Background and decisions
+
+How the profile import came about, and why it works the way it does.
+
+- **History.** Until November 2026, eZóna had no 15-minute data for the maintainer's points (`enabledOperations` only `DELIVERY_POINT_DETAIL`, empty profile lists), so the community integrations that rely on it ([stullko/hacs-sse-energy](https://github.com/stullko/hacs-sse-energy), [Isiala/ha-sse-ezona](https://github.com/Isiala/ha-sse-ezona)) couldn't show consumption. SSE said the cause was on SSD's side. From 2026-12-01 the preliminary series appeared for a D5 IMS point, while a second point (standard meter) still has none. Issue #31 tracked it.
+- **Data source.** The JSON endpoint, not the XLS export of the web app.
+- **Merging.** Days are kept as hourly kWh keyed by UTC hour (`profile.py`). A final day replaces a preliminary one, never the other way round. Each run rewrites the hours from the last 31 days, or from the earliest changed day if earlier.
+- **Statistic IDs.** `sse_ezona:<eic>_consumption` is the ID Isiala/ha-sse-ezona uses, so switching from that integration continues the series. The base is read from the recorder whenever the archive's first hour changes.
+- **Cost.** `sse_ezona:<eic>_cost` (EUR), because the Energy panel only offers "entity tracking the total costs" for external statistics. Hours are priced from the price sensors' hourly history. The VT hours come from the options, else the detected standard hours (only SSD D5 IMS is known), else the VT share of the billed period.
+- **Fetch cadence.** Everything once a day: data changes rarely, and each login can log the user out of the browser. The only exception is the profile retries while yesterday is missing.
+- **Names.** Entity and statistic names follow the server language; `en.json` stays English (an earlier "Slovak for everyone" version was reverted).
+
+Checked against SSD IMS on the same D5 IMS meter (December 2026):
+
+- eZóna's hourly consumption equals ssd-ims's `actual_consumption` (2026-12-01: 9.851 kWh both).
+- The standard D5 hours split the hourly data exactly as the meter's VT/NT registers did, in November and in July (Slovak summer time, not fixed CET).
+- The two integrations' costs for one day differ only because ssd-ims priced each hour with the period's VT/NT mix (fixed in ssd-ims 2.7.0 with VT hours, baracudaz/ssd-ims#54).
+
+Contract with ssd-ims: since ssd-ims 2.6.0 the user picks the price entities there (it no longer looks up `sse_ezona` sensors by unique_id). It reads the state as EUR/kWh incl. VAT after the energy aid, and the hourly mean from long-term statistics. Keep the unit, that meaning and `state_class: measurement` stable, or recorded price history breaks.
+
+Still open:
+
+- The DST days (spring and autumn 2027): the parser's handling is an assumption.
+- The final `consumption` series has not been seen with data.
+- When eZóna publishes yesterday's data (the debug log of the retries will tell).
+
 ## Names and translations
 
 Home Assistant names entities in the server language (Settings → System → General), not in each user's profile language, so a server set to English shows English sensor names even to a user with a Slovak profile. External statistics aren't translated at all; `statistic_name` in `coordinator.py` picks Slovak or English by the server language when it writes them. `en.json` stays English.
