@@ -72,7 +72,7 @@ For 2026 invoices, `endPrices` can be the price *without* the targeted energy ai
 
 ## Names and translations
 
-Entity and statistic names are Slovak whatever the Home Assistant server language: nearly all eZóna customers speak Slovak. Home Assistant names entities in the server language and falls back to `en.json`, so `en.json` repeats the Slovak `entity` section of `sk.json`; keep the two equal. External statistics aren't translated at all, so their names are Slovak in `coordinator.py`. The config and options flows follow each user's own language and are translated normally.
+Home Assistant names entities in the server language (Settings → System → General), not in each user's profile language, so a server set to English shows English sensor names even to a user with a Slovak profile. External statistics aren't translated at all; `statistic_name` in `coordinator.py` picks Slovak or English by the server language when it writes them. `en.json` stays English.
 
 ## Contributing
 

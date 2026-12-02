@@ -39,43 +39,43 @@
   "entity": {
     "sensor": {
       "price_vt": {
-        "name": "Koncová cena VT"
+        "name": "End price VT"
       },
       "price_nt": {
-        "name": "Koncová cena NT"
+        "name": "End price NT"
       },
       "price_jt": {
-        "name": "Koncová cena JT"
+        "name": "End price JT"
       },
       "monthly_fee": {
-        "name": "Mesačná platba"
+        "name": "Monthly fee"
       },
       "owed_amount": {
-        "name": "Na úhradu"
+        "name": "Amount due"
       },
       "advance_payment": {
-        "name": "Výška zálohy"
+        "name": "Advance payment"
       },
       "tariff": {
-        "name": "Sadzba"
+        "name": "Tariff"
       },
       "last_invoice_total": {
-        "name": "Posledná faktúra – celková suma s DPH"
+        "name": "Last invoice total"
       },
       "last_invoice_balance": {
-        "name": "Posledná faktúra – nedoplatok/preplatok"
+        "name": "Last invoice balance"
       },
       "last_invoice_due_date": {
-        "name": "Posledná faktúra – dátum splatnosti"
+        "name": "Last invoice due date"
       },
       "billed_consumption_vt": {
-        "name": "Fakturovaná spotreba VT"
+        "name": "Billed consumption VT"
       },
       "billed_consumption_nt": {
-        "name": "Fakturovaná spotreba NT"
+        "name": "Billed consumption NT"
       },
       "billed_consumption_jt": {
-        "name": "Fakturovaná spotreba JT"
+        "name": "Billed consumption JT"
       }
     }
   },

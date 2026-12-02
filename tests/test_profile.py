@@ -39,6 +39,7 @@ from custom_components.sse_ezona.coordinator import (
     parse_tariff_mix,
     profile_windows,
     standard_vt_hours,
+    statistic_name,
 )
 from custom_components.sse_ezona.diagnostics import (
     async_get_config_entry_diagnostics,
@@ -690,11 +691,25 @@ async def test_cost_uses_the_detected_standard_hours(
     assert (point["distribution_tariff"], point["metering_type"]) == ("D5", "profile_a")
 
 
-async def test_names_are_slovak_in_any_language(
+@pytest.mark.parametrize(
+    ("language", "expected"),
+    [
+        ("sk", "SSE eZóna Dom spotreba"),
+        ("en", "SSE eZóna Dom consumption"),
+        ("en-GB", "SSE eZóna Dom consumption"),
+        ("de", "SSE eZóna Dom consumption"),
+        (None, "SSE eZóna Dom consumption"),
+    ],
+)
+def test_statistic_name(language, expected) -> None:
+    assert statistic_name(language, "Dom", "consumption") == expected
+
+
+async def test_names_follow_the_server_language(
     hass: HomeAssistant, config_entry: MockConfigEntry, fake_api: FakeApi
 ) -> None:
-    """Entities and statistics have Slovak names whatever the server language."""
-    await hass.config.async_update(language="en")
+    """With Home Assistant in Slovak, entities and statistics are Slovak."""
+    await hass.config.async_update(language="sk")
     _offer_profile_data(fake_api)
     fake_api.profiles[POINT_TWO_RATE] = {"pre": [profile_day("2026-06-14", 1.0)]}
     await _setup_with_import(hass, config_entry)

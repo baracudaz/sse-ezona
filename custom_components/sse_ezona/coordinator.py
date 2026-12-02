@@ -348,14 +348,18 @@ def profile_windows(
 
 
 # Names of the imported statistics. Home Assistant doesn't translate the names
-# of external statistics; like the entity names, they are Slovak, the language
-# of nearly all eZóna customers.
-STATISTIC_NAMES = {"consumption": "spotreba", "cost": "náklady"}
+# of external statistics, so, like the entity names, they follow the server
+# language when written.
+STATISTIC_NAMES = {
+    "sk": {"consumption": "spotreba", "cost": "náklady"},
+    "en": {"consumption": "consumption", "cost": "cost"},
+}
 
 
-def statistic_name(label: str, kind: str) -> str:
-    """Return the name of a point's ``consumption`` or ``cost`` statistic."""
-    return f"SSE eZóna {label} {STATISTIC_NAMES[kind]}"
+def statistic_name(language: str | None, label: str, kind: str) -> str:
+    """Return the name of a point's statistic in Home Assistant's language."""
+    names = STATISTIC_NAMES.get((language or "").split("-")[0], STATISTIC_NAMES["en"])
+    return f"SSE eZóna {label} {names[kind]}"
 
 
 def standard_vt_hours(point: DeliveryPoint) -> str | None:
@@ -773,7 +777,7 @@ class SseEzonaCoordinator(DataUpdateCoordinator[AccountData]):
             written = await async_import(
                 self.hass,
                 statistic_id(point.eic or point.id),
-                statistic_name(label, "consumption"),
+                statistic_name(self.hass.config.language, label, "consumption"),
                 state,
                 write_from,
             )
@@ -783,7 +787,7 @@ class SseEzonaCoordinator(DataUpdateCoordinator[AccountData]):
                 written = await async_import_cost(
                     self.hass,
                     statistic_id(point.eic or point.id, "cost"),
-                    statistic_name(label, "cost"),
+                    statistic_name(self.hass.config.language, label, "cost"),
                     state,
                     write_from,
                     price,
