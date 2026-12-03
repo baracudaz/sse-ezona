@@ -963,14 +963,17 @@ async def test_rejected_retry_login_stops_the_retries(
     fake_api.fail = SseEzonaAuthError("rejected")
     attempts = fake_api.login_attempts
 
-    # One rejected retry at 13:00, then nothing, past midnight too.
-    await _advance_in_steps(hass, freezer, timedelta(hours=23, minutes=50))
+    # One rejected retry at 13:00, then nothing, past midnight too (the daily
+    # fetch is at 10:00).
+    await _advance_in_steps(hass, freezer, timedelta(hours=23, minutes=40))
     assert fake_api.login_attempts == attempts + 1
 
-    # A successful daily fetch at 10:00 starts the retries again: one retry
-    # 3 h after the fetch finishes, the next one only after 16:00.
+    # A successful daily fetch starts the retries again, 3 h later.
     fake_api.fail = None
-    await _advance_in_steps(hass, freezer, timedelta(hours=6))
+    await config_entry.runtime_data.async_refresh()
+    await hass.async_block_till_done()
+    assert fake_api.login_attempts == attempts + 2
+    await _advance_in_steps(hass, freezer, timedelta(hours=3, minutes=10))
     assert fake_api.login_attempts == attempts + 3
 
 
