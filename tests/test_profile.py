@@ -948,3 +948,48 @@ async def test_reload_leaves_one_day_timer(
 
     await _advance_in_steps(hass, freezer, timedelta(hours=17, minutes=10))
     assert fake_api.logins == logins + 1
+
+
+async def test_rejected_retry_login_stops_the_retries(
+    hass: HomeAssistant,
+    config_entry: MockConfigEntry,
+    fake_api: FakeApi,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """A rejected retry login stops the retries until a daily fetch succeeds."""
+    _offer_profile_data(fake_api)
+    fake_api.profiles[POINT_TWO_RATE] = {"pre": [profile_day("2026-06-13", 1.0)]}
+    await _setup_with_import(hass, config_entry)
+    fake_api.fail = SseEzonaAuthError("rejected")
+    attempts = fake_api.login_attempts
+
+    # One rejected retry at 13:00, then nothing, past midnight too.
+    await _advance_in_steps(hass, freezer, timedelta(hours=23, minutes=50))
+    assert fake_api.login_attempts == attempts + 1
+
+    # A successful daily fetch at 10:00 starts the retries again: one retry
+    # 3 h after the fetch finishes, the next one only after 16:00.
+    fake_api.fail = None
+    await _advance_in_steps(hass, freezer, timedelta(hours=6))
+    assert fake_api.login_attempts == attempts + 3
+
+
+async def test_no_retry_after_a_daily_fetch_fails_later(
+    hass: HomeAssistant,
+    config_entry: MockConfigEntry,
+    fake_api: FakeApi,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """A retry scheduled before a failed daily fetch doesn't log in."""
+    _offer_profile_data(fake_api)
+    fake_api.profiles[POINT_TWO_RATE] = {"pre": [profile_day("2026-06-13", 1.0)]}
+    await _setup_with_import(hass, config_entry)
+    coordinator = config_entry.runtime_data
+    # A retry is pending; mark the last daily fetch as failed without the
+    # fetch cancelling it, as when a refresh fails around midnight.
+    assert coordinator._unsub_retry is not None
+    coordinator.last_update_success = False
+    attempts = fake_api.login_attempts
+
+    await _advance_in_steps(hass, freezer, timedelta(hours=3, minutes=10))
+    assert fake_api.login_attempts == attempts

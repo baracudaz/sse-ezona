@@ -610,6 +610,9 @@ class SseEzonaCoordinator(DataUpdateCoordinator[AccountData]):
         # day, however many times a cycle starts, to keep logins down.
         self._retries_left = 0
         self._retry_day: date | None = None
+        # Set when a retry's login is rejected; only a successful daily fetch
+        # clears it, so rejected credentials aren't tried again and again.
+        self._retry_login_rejected = False
         self._unsub_retry: CALLBACK_TYPE | None = None
         self._unsub_day: CALLBACK_TYPE | None = None
 
@@ -668,6 +671,7 @@ class SseEzonaCoordinator(DataUpdateCoordinator[AccountData]):
             )
         await self._store.async_save(self._stored)
         await self._import_profiles(data, received)
+        self._retry_login_rejected = False
         self._schedule_retry(data)
         if self._unsub_day is None:
             self._schedule_day_change()
@@ -686,9 +690,7 @@ class SseEzonaCoordinator(DataUpdateCoordinator[AccountData]):
         """Start the profile retries for the new yesterday."""
         self._unsub_day = None
         self._schedule_day_change()
-        # After a failed daily fetch (e.g. changed credentials) don't log in
-        # until the next daily fetch succeeds.
-        if self.data is None or not self.last_update_success:
+        if not self._may_retry():
             return
         # A retry still pending from the evening keeps its time.
         if self._unsub_retry is None:
@@ -701,6 +703,18 @@ class SseEzonaCoordinator(DataUpdateCoordinator[AccountData]):
         return any(
             yesterday not in (self._profiles.get(point.id, {}).get("days") or {})
             for point in self._profile_points(data.delivery_points)
+        )
+
+    def _may_retry(self) -> bool:
+        """Return whether a retry may log in.
+
+        Not after a failed daily fetch (e.g. changed credentials) or a rejected
+        retry login, until the next daily fetch succeeds.
+        """
+        return (
+            self.data is not None
+            and self.last_update_success
+            and not self._retry_login_rejected
         )
 
     def _refill_retries(self) -> None:
@@ -724,7 +738,7 @@ class SseEzonaCoordinator(DataUpdateCoordinator[AccountData]):
         """Fetch and import only the recent profile data."""
         self._unsub_retry = None
         data = self.data
-        if data is None:
+        if data is None or not self._may_retry():
             return
         self._refill_retries()
         self._retries_left -= 1
@@ -734,8 +748,13 @@ class SseEzonaCoordinator(DataUpdateCoordinator[AccountData]):
                 await self._fetch_profiles(
                     data.delivery_points, self._minimal, received, recent_only=True
                 )
+        except (SseEzonaAuthError, SseEzonaUnsupportedLoginError) as err:
+            # The daily fetch reports it and starts the reauthentication.
+            _LOGGER.debug("Profile data retry login rejected: %s", err)
+            self._retry_login_rejected = True
+            return
         except SseEzonaError as err:
-            # The daily fetch handles errors, including a failed login.
+            # The daily fetch handles other errors too.
             _LOGGER.debug("Profile data retry failed: %s", err)
         else:
             await self._import_profiles(data, received)
