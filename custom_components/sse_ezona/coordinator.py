@@ -46,14 +46,17 @@ import asyncio
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import CALLBACK_TYPE, HomeAssistant
+from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers import entity_registry as er
-from homeassistant.helpers.event import async_call_later
+from homeassistant.helpers.event import (
+    async_call_later,
+    async_track_point_in_utc_time,
+)
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
@@ -569,7 +572,10 @@ class SseEzonaCoordinator(DataUpdateCoordinator[AccountData]):
     """Log in once a day, fetch everything, log out.
 
     If yesterday's profile data isn't there yet, fetch only that again a few
-    times during the day.
+    times: after a daily fetch that doesn't find it, and after midnight, when
+    a new yesterday begins. Otherwise a daily fetch in the evening would leave
+    the new day unfetched until the next evening. The retries share one
+    budget per local day.
     """
 
     config_entry: ConfigEntry
@@ -600,12 +606,22 @@ class SseEzonaCoordinator(DataUpdateCoordinator[AccountData]):
         # eZóna allows one session per account: never log in twice at once.
         self._session_lock = asyncio.Lock()
         self._minimal: date | None = None
+        # Profile retries left for the local day ``_retry_day``: one budget a
+        # day, however many times a cycle starts, to keep logins down.
         self._retries_left = 0
+        self._retry_day: date | None = None
+        # Set when a retry's login is rejected; only a successful daily fetch
+        # clears it, so rejected credentials aren't tried again and again.
+        self._retry_login_rejected = False
         self._unsub_retry: CALLBACK_TYPE | None = None
+        self._unsub_day: CALLBACK_TYPE | None = None
 
     async def async_shutdown(self) -> None:
-        """Cancel a pending profile retry."""
+        """Cancel a pending profile retry and the day-change timer."""
         self._cancel_retry()
+        if self._unsub_day is not None:
+            self._unsub_day()
+            self._unsub_day = None
         await super().async_shutdown()
 
     def _cancel_retry(self) -> None:
@@ -655,9 +671,30 @@ class SseEzonaCoordinator(DataUpdateCoordinator[AccountData]):
             )
         await self._store.async_save(self._stored)
         await self._import_profiles(data, received)
-        self._retries_left = PROFILE_RETRIES
+        self._retry_login_rejected = False
         self._schedule_retry(data)
+        if self._unsub_day is None:
+            self._schedule_day_change()
         return data
+
+    def _schedule_day_change(self) -> None:
+        """Call ``_async_day_changed`` at the next midnight in ``PROFILE_TZ``."""
+        tomorrow = dt_util.now(PROFILE_TZ).date() + timedelta(days=1)
+        midnight = datetime.combine(tomorrow, time(), PROFILE_TZ)
+        self._unsub_day = async_track_point_in_utc_time(
+            self.hass, self._async_day_changed, dt_util.as_utc(midnight)
+        )
+
+    @callback
+    def _async_day_changed(self, _now: datetime) -> None:
+        """Start the profile retries for the new yesterday."""
+        self._unsub_day = None
+        self._schedule_day_change()
+        if not self._may_retry():
+            return
+        # A retry still pending from the evening keeps its time.
+        if self._unsub_retry is None:
+            self._schedule_retry(self.data)
 
     def _missing_yesterday(self, data: AccountData) -> bool:
         """Return whether a point with the import on lacks yesterday's data."""
@@ -668,9 +705,29 @@ class SseEzonaCoordinator(DataUpdateCoordinator[AccountData]):
             for point in self._profile_points(data.delivery_points)
         )
 
+    def _may_retry(self) -> bool:
+        """Return whether a retry may log in.
+
+        Not after a failed daily fetch (e.g. changed credentials) or a rejected
+        retry login, until the next daily fetch succeeds.
+        """
+        return (
+            self.data is not None
+            and self.last_update_success
+            and not self._retry_login_rejected
+        )
+
+    def _refill_retries(self) -> None:
+        """Start a new retry budget when the local day has changed."""
+        today = dt_util.now(PROFILE_TZ).date()
+        if self._retry_day != today:
+            self._retry_day = today
+            self._retries_left = PROFILE_RETRIES
+
     def _schedule_retry(self, data: AccountData) -> None:
         """Fetch the profile data again later if yesterday is still missing."""
         self._cancel_retry()
+        self._refill_retries()
         if self._retries_left <= 0 or not self._missing_yesterday(data):
             return
         self._unsub_retry = async_call_later(
@@ -681,8 +738,9 @@ class SseEzonaCoordinator(DataUpdateCoordinator[AccountData]):
         """Fetch and import only the recent profile data."""
         self._unsub_retry = None
         data = self.data
-        if data is None:
+        if data is None or not self._may_retry():
             return
+        self._refill_retries()
         self._retries_left -= 1
         received: dict[str, dict[str, Any]] = {}
         try:
@@ -690,8 +748,13 @@ class SseEzonaCoordinator(DataUpdateCoordinator[AccountData]):
                 await self._fetch_profiles(
                     data.delivery_points, self._minimal, received, recent_only=True
                 )
+        except (SseEzonaAuthError, SseEzonaUnsupportedLoginError) as err:
+            # The daily fetch reports it and starts the reauthentication.
+            _LOGGER.debug("Profile data retry login rejected: %s", err)
+            self._retry_login_rejected = True
+            return
         except SseEzonaError as err:
-            # The daily fetch handles errors, including a failed login.
+            # The daily fetch handles other errors too.
             _LOGGER.debug("Profile data retry failed: %s", err)
         else:
             await self._import_profiles(data, received)

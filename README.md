@@ -18,7 +18,7 @@ Každé vybrané odberné miesto elektriny je v Home Assistante samostatné zari
 - **Posledná faktúra**: celková suma s DPH, nedoplatok/preplatok (preplatok je záporný) a dátum splatnosti
 - **Fakturovaná spotreba VT a NT** (kWh), pri jednotarifnej sadzbe **Fakturovaná spotreba JT**: spotreba za posledné zúčtovacie obdobie; atribúty `period_from` a `period_to` udávajú obdobie. Slúži na porovnanie s odpočtami elektromera, napríklad zo [SSD IMS](https://github.com/baracudaz/ssd-ims). Nejde o meranie, preto sa nezobrazuje v paneli **Energie**.
 
-Údaje sa načítavajú raz denne. Ak je zapnutý import spotreby a údaje za včerajšok v eZóne ešte nie sú, integrácia ich skúsi načítať znova každé 3 hodiny, najviac štyrikrát.
+Údaje sa načítavajú raz denne. Ak je zapnutý import spotreby a údaje za včerajšok v eZóne ešte nie sú, integrácia ich skúsi načítať znova každé 3 hodiny, aj po polnoci, keď začne chýbať nový deň, spolu najviac štyrikrát za deň.
 
 ### Import spotreby (voliteľný)
 
@@ -33,7 +33,7 @@ Ak eZóna pri odbernom mieste poskytuje 15-minútové profilové údaje (v eZón
   - ak v kroku **Časy vysokej tarify** zadáte časy VT (napr. `00:00-02:00, 10:00-11:00, 15:00-16:00`), hodiny v nich sa ocenia cenou VT a ostatné cenou NT. Časy vám poskytne distribútor;
   - ak časy nezadáte, integrácia použije štandardné časy distribučnej sadzby, ak ich pozná. Sadzbu a typ merania zistí z eZóny. Zatiaľ pozná len sadzbu D5 v oblasti SSD pri inteligentnom meracom systéme (IMS), ktorý neriadi HDO: VT 00:00–02:00, 10:00–11:00 a 15:00–16:00 každý deň (podľa SSD). Tieto časy sú v kroku predvyplnené;
   - inak sa každá hodina ocení zmiešanou cenou podľa pomeru VT/NT vo fakturovanej spotrebe zúčtovacieho obdobia, do ktorého patrí (rovnako ako v SSD IMS). Súčet za obdobie potom zodpovedá, hodinové náklady sú len približné.
-- Údaje prichádzajú s oneskorením jeden deň alebo viac. Kým údaje za včerajšok chýbajú, integrácia sa ich pokúsi načítať každé 3 hodiny, najviac štyrikrát za deň. Najprv prídu predbežné údaje (OKTE). Keď eZóna poskytne konečné údaje, integrácia nimi predbežné nahradí a hodinové hodnoty prepíše.
+- Údaje prichádzajú s oneskorením jeden deň alebo viac. Kým údaje za včerajšok chýbajú, integrácia sa ich pokúsi načítať každé 3 hodiny od polnoci aj po dennom načítaní, spolu najviac štyrikrát za deň. Najprv prídu predbežné údaje (OKTE). Keď eZóna poskytne konečné údaje, integrácia nimi predbežné nahradí a hodinové hodnoty prepíše.
 - Pri prvom zapnutí sa načíta až rok dozadu, ak eZóna také staré údaje má.
 - **Ak spotrebu toho istého odberného miesta už importujete od distribútora**, napríklad cez [SSD IMS](https://github.com/baracudaz/ssd-ims), import nezapínajte — v paneli Energie by sa spotreba započítala dvakrát. Import je určený najmä pre odberné miesta mimo oblasti SSD.
 

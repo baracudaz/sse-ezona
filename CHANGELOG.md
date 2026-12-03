@@ -1,5 +1,9 @@
 # Changelog
 
+## Version 0.5.1
+
+- **Bug fix**: After midnight, the integration now looks for the new day's consumption. Until now the retries started only after a daily fetch, and the daily fetch runs 24 hours after Home Assistant starts. If Home Assistant started in the evening, a new day appeared almost a day after eZóna published it. Now, while yesterday is missing, the recent profile data is fetched every 3 hours from midnight as well as after the daily fetch, at most 4 times a day in total, so a day has no more logins than before. Retries stop after a failed daily fetch or a rejected login until the next daily fetch succeeds (#45)
+
 ## Version 0.5.0
 
 - **New feature**: Optional consumption import per delivery point: eZóna's 15-minute profile data becomes the hourly long-term statistic `sse_ezona:<eic>_consumption` for the Energy dashboard. Off by default; offered only for points where eZóna lists `PROFILE_DATA`. Preliminary days are replaced by final ones once eZóna provides them (not seen yet), and the first import reaches a year back (#31)
