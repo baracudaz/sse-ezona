@@ -220,6 +220,7 @@ class FakeApi:
         self.user_info = copy.deepcopy(USER_INFO)
         self.consumption_fail: Exception | None = None
         self.logins = 0
+        self.login_attempts = 0
         # Profile data per point: ``{"pre": [days], "final": [days]}``.
         self.profiles: dict[str, dict[str, list[dict[str, Any]]]] = {}
         self.profile_requests: list[tuple[str, str, str]] = []
@@ -228,6 +229,7 @@ class FakeApi:
 
     @asynccontextmanager
     async def logged_in_session(self):
+        self.login_attempts += 1
         if self.fail is not None:
             raise self.fail
         self.logins += 1

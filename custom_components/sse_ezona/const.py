@@ -46,8 +46,9 @@ COMMODITY_ELECTRICITY = "ELECTRICITY"
 UPDATE_INTERVAL = timedelta(hours=24)
 
 # Yesterday's profile data appears in eZóna at an unknown time of day. When
-# the daily fetch doesn't find it, only the profile data is fetched again, at
-# this interval and at most this many times, until it arrives.
+# the daily fetch doesn't find it, and again after midnight, only the profile
+# data is fetched again, at this interval, until it arrives: at most this many
+# times a day (in ``PROFILE_TZ``), whatever started the retries.
 PROFILE_RETRY_INTERVAL = timedelta(hours=3)
 PROFILE_RETRIES = 4
 

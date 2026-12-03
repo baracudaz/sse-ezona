@@ -27,7 +27,7 @@ from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
 from pytest_homeassistant.components.recorder.common import async_wait_recording_done
 
-from custom_components.sse_ezona.api import SseEzonaConnectionError
+from custom_components.sse_ezona.api import SseEzonaAuthError, SseEzonaConnectionError
 from custom_components.sse_ezona.const import (
     CONF_DELIVERY_POINTS,
     CONF_PROFILE_IMPORT,
@@ -778,14 +778,16 @@ async def test_retries_are_limited(
     fake_api: FakeApi,
     freezer: FrozenDateTimeFactory,
 ) -> None:
-    """If yesterday never comes, retrying stops until the next daily fetch."""
+    """If yesterday never comes, retrying stops until the next day."""
     _offer_profile_data(fake_api)
     fake_api.profiles[POINT_TWO_RATE] = {"pre": [profile_day("2026-06-13", 1.0)]}
     fake_api.profile_fail = SseEzonaConnectionError("down")
     await _setup_with_import(hass, config_entry)
     logins = fake_api.logins
 
-    for _ in range(6):
+    # Setup at 10:00; five steps end at 01:05, before the first retry of the
+    # new day.
+    for _ in range(5):
         await _advance(hass, freezer, timedelta(hours=3, minutes=1))
     assert fake_api.logins == logins + 4
 
@@ -804,3 +806,145 @@ async def test_no_retry_with_yesterday(
 
     await _advance(hass, freezer, timedelta(hours=12))
     assert fake_api.logins == logins
+
+
+async def test_retry_after_midnight(
+    hass: HomeAssistant,
+    config_entry: MockConfigEntry,
+    fake_api: FakeApi,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """A new day starts the retries without waiting for the next daily fetch."""
+    _offer_profile_data(fake_api)
+    fake_api.profiles[POINT_TWO_RATE] = {"pre": [profile_day("2026-06-14", 1.0)]}
+    await _setup_with_import(hass, config_entry)
+    logins = fake_api.logins
+    requests = len(fake_api.profile_requests)
+
+    # Setup at 10:00 has yesterday. Just after midnight the new yesterday
+    # (2026-06-15) is missing; the first retry comes 3 h later.
+    await _advance(hass, freezer, timedelta(hours=14, minutes=1))
+    assert fake_api.logins == logins
+    await _advance(hass, freezer, timedelta(hours=3))
+    assert fake_api.logins == logins + 1
+    assert fake_api.profile_requests[requests:] == [
+        (POINT_TWO_RATE, "2026-05-17", "2026-06-16")
+    ]
+
+    # It arrives with the next retry, which stops the retries.
+    fake_api.profiles[POINT_TWO_RATE]["pre"].append(profile_day("2026-06-15", 1.0))
+    await _advance(hass, freezer, timedelta(hours=3))
+    assert fake_api.logins == logins + 2
+    rows = await _rows(hass)
+    assert rows[-1][0] == datetime(2026, 6, 15, 21, tzinfo=UTC)
+
+    # Nothing more until the daily fetch at 10:00.
+    await _advance(hass, freezer, timedelta(hours=3, minutes=50))
+    assert fake_api.logins == logins + 2
+
+
+async def test_no_retry_after_midnight_without_import(
+    hass: HomeAssistant,
+    config_entry: MockConfigEntry,
+    fake_api: FakeApi,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Without the profile import, the day change logs in nowhere."""
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+    logins = fake_api.logins
+
+    await _advance(hass, freezer, timedelta(hours=23, minutes=50))
+    assert fake_api.logins == logins
+
+
+async def _advance_in_steps(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, delta: timedelta
+) -> None:
+    """Advance in 10-minute steps, so every timer fires near its time."""
+    step = timedelta(minutes=10)
+    while delta > timedelta(0):
+        await _advance(hass, freezer, min(step, delta))
+        delta -= step
+
+
+async def test_retries_share_one_budget_a_day(
+    hass: HomeAssistant,
+    config_entry: MockConfigEntry,
+    fake_api: FakeApi,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """If the data never comes, a day has at most 4 retries and the daily fetch."""
+    _offer_profile_data(fake_api)
+    fake_api.profiles[POINT_TWO_RATE] = {"pre": [profile_day("2026-06-13", 1.0)]}
+    fake_api.profile_fail = SseEzonaConnectionError("down")
+    await _setup_with_import(hass, config_entry)
+
+    # Setup at 10:00; the rest of 2026-06-15.
+    await _advance_in_steps(hass, freezer, timedelta(hours=14, minutes=5))
+    logins = fake_api.logins
+    # All of 2026-06-16: retries at 03, 06, 09, the daily fetch at 10, and
+    # one more retry at 13.
+    await _advance_in_steps(hass, freezer, timedelta(hours=24))
+    assert fake_api.logins == logins + 5
+
+
+async def test_no_retry_after_a_failed_daily_fetch(
+    hass: HomeAssistant,
+    config_entry: MockConfigEntry,
+    fake_api: FakeApi,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """After a failed login, midnight doesn't start retries with bad credentials."""
+    _offer_profile_data(fake_api)
+    fake_api.profiles[POINT_TWO_RATE] = {"pre": [profile_day("2026-06-14", 1.0)]}
+    await _setup_with_import(hass, config_entry)
+
+    fake_api.fail = SseEzonaAuthError("rejected")
+    await config_entry.runtime_data.async_refresh()
+    assert not config_entry.runtime_data.last_update_success
+    attempts = fake_api.login_attempts
+
+    await _advance_in_steps(hass, freezer, timedelta(hours=20))
+    assert fake_api.login_attempts == attempts
+
+
+async def test_retry_pending_at_midnight_keeps_its_time(
+    hass: HomeAssistant,
+    config_entry: MockConfigEntry,
+    fake_api: FakeApi,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """A retry set by an evening daily fetch still runs at its time."""
+    freezer.move_to("2026-06-15 22:00:00+02:00")
+    _offer_profile_data(fake_api)
+    fake_api.profiles[POINT_TWO_RATE] = {"pre": [profile_day("2026-06-13", 1.0)]}
+    fake_api.profile_fail = SseEzonaConnectionError("down")
+    await _setup_with_import(hass, config_entry)
+    logins = fake_api.logins
+
+    await _advance_in_steps(hass, freezer, timedelta(hours=2, minutes=50))
+    assert fake_api.logins == logins
+    # 01:00, then the new day's budget: 04:00, 07:00, 10:00, then nothing.
+    await _advance_in_steps(hass, freezer, timedelta(minutes=20))
+    assert fake_api.logins == logins + 1
+    await _advance_in_steps(hass, freezer, timedelta(hours=20))
+    assert fake_api.logins == logins + 4
+
+
+async def test_reload_leaves_one_day_timer(
+    hass: HomeAssistant,
+    config_entry: MockConfigEntry,
+    fake_api: FakeApi,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """After a reload, only the new coordinator retries after midnight."""
+    _offer_profile_data(fake_api)
+    fake_api.profiles[POINT_TWO_RATE] = {"pre": [profile_day("2026-06-14", 1.0)]}
+    await _setup_with_import(hass, config_entry)
+    assert await hass.config_entries.async_reload(config_entry.entry_id)
+    await hass.async_block_till_done()
+    logins = fake_api.logins
+
+    await _advance_in_steps(hass, freezer, timedelta(hours=17, minutes=10))
+    assert fake_api.logins == logins + 1
