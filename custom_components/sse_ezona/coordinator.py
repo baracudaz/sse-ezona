@@ -38,6 +38,12 @@ consumption of the settlement period the hour falls in (the latest period for
 hours after it). The prices are the hourly means of this integration's own
 price sensors from long-term statistics, so a price change applies from its
 hour on; before the first recorded hour, the earliest known price applies.
+
+Startup
+-------
+The result of each daily fetch is saved. When Home Assistant starts, the
+sensors come from it without a login, and the next fetch keeps its time (see
+``SseEzonaCoordinator.async_restore``).
 """
 
 from __future__ import annotations
@@ -45,7 +51,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, time, timedelta
 from typing import Any
 
@@ -59,6 +65,7 @@ from homeassistant.helpers.event import (
 )
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.loader import async_get_integration
 from homeassistant.util import dt as dt_util
 
 from .api import (
@@ -91,6 +98,8 @@ from .const import (
     PROFILE_RETRY_INTERVAL,
     PROFILE_SHORT_MAX_DAYS,
     PROFILE_TZ,
+    STALE_START_DELAY,
+    STALE_START_RETRY_INTERVAL,
     STANDARD_VT_HOURS,
     STORAGE_VERSION,
     UPDATE_INTERVAL,
@@ -215,6 +224,77 @@ class AccountData:
     # All electricity delivery points of the account, ID to label, for
     # changing the selection.
     available: dict[str, str]
+
+
+def _jsonable(obj: Any) -> Any:
+    """Return ``obj`` with dates as ISO strings and tuples as lists."""
+    if isinstance(obj, dict):
+        return {key: _jsonable(value) for key, value in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_jsonable(value) for value in obj]
+    if isinstance(obj, date):
+        return obj.isoformat()
+    return obj
+
+
+def account_to_dict(data: AccountData) -> dict[str, Any]:
+    """Return the data in a form that JSON can store.
+
+    Without the profile status, which comes from the profile archive.
+    """
+    raw = _jsonable(asdict(data))
+    for point in raw["delivery_points"].values():
+        del point["profile"]
+    return raw
+
+
+def account_from_dict(raw: dict[str, Any]) -> AccountData:
+    """Return the data stored by ``account_to_dict``."""
+
+    def with_dates(item: dict[str, Any], *keys: str) -> dict[str, Any]:
+        return {**item, **{key: _date(item[key]) for key in keys}}
+
+    points: dict[str, DeliveryPoint] = {}
+    for point_id, stored in raw["delivery_points"].items():
+        point = with_dates(stored, "energy_aid_classified_on")
+        if (invoice := point["invoice"]) is not None:
+            point["invoice"] = Invoice(
+                **with_dates(
+                    invoice, "issue_date", "due_date", "period_from", "period_to"
+                )
+            )
+        if (billed := point["billed_consumption"]) is not None:
+            point["billed_consumption"] = BilledConsumption(
+                **with_dates(billed, "period_from", "period_to")
+            )
+        point["prices"] = {
+            band: Price(
+                **{
+                    **price,
+                    "valid_from": dt_util.parse_datetime(price["valid_from"] or ""),
+                }
+            )
+            for band, price in point["prices"].items()
+        }
+        point["tariff_mix"] = [
+            (date.fromisoformat(first), date.fromisoformat(last), share)
+            for first, last, share in point["tariff_mix"]
+        ]
+        points[point_id] = DeliveryPoint(**point)
+    return AccountData(delivery_points=points, available=raw["available"])
+
+
+def account_stores(
+    hass: HomeAssistant, entry_id: str
+) -> tuple[Store[dict[str, Any]], Store[dict[str, Any]]]:
+    """Return the stores of an entry: its state and its profile archive.
+
+    The archive is kept apart: it grows, the rest changes daily.
+    """
+    return (
+        Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry_id}"),
+        Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry_id}.profile"),
+    )
 
 
 def point_label(raw: dict[str, Any]) -> str:
@@ -592,14 +672,8 @@ class SseEzonaCoordinator(DataUpdateCoordinator[AccountData]):
             update_interval=UPDATE_INTERVAL,
         )
         self.api = api
-        self._store: Store[dict[str, Any]] = Store(
-            hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}"
-        )
+        self._store, self._profile_store = account_stores(hass, entry.entry_id)
         self._stored: dict[str, Any] | None = None
-        # The profile archive is kept apart: it grows, prices change daily.
-        self._profile_store: Store[dict[str, Any]] = Store(
-            hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}.profile"
-        )
         self._profiles: dict[str, Any] | None = None
         # Invoice details don't change once issued.
         self._invoice_cache: dict[str, dict[str, Any]] = {}
@@ -615,6 +689,75 @@ class SseEzonaCoordinator(DataUpdateCoordinator[AccountData]):
         self._retry_login_rejected = False
         self._unsub_retry: CALLBACK_TYPE | None = None
         self._unsub_day: CALLBACK_TYPE | None = None
+        # Set while the data comes from an outdated saved fetch.
+        self._stale_start = False
+
+    async def _async_load(self) -> None:
+        """Load the stored state and the profile archive, once."""
+        if self._stored is None:
+            self._stored = await self._store.async_load() or {}
+            retry = self._stored.get("retry") or {}
+            self._retry_day = _date(retry.get("day"))
+            self._retries_left = retry.get("left", 0)
+            self._retry_login_rejected = retry.get("login_rejected", False)
+        if self._profiles is None:
+            self._profiles = await self._profile_store.async_load() or {}
+
+    async def _async_save_state(self) -> None:
+        """Save the state, with the retry budget, so a restart keeps it."""
+        assert self._stored is not None
+        self._stored["retry"] = {
+            "day": self._retry_day.isoformat() if self._retry_day else None,
+            "left": self._retries_left,
+            "login_rejected": self._retry_login_rejected,
+        }
+        await self._store.async_save(self._stored)
+
+    async def _async_version(self) -> str:
+        """Return the version of the integration."""
+        return str((await async_get_integration(self.hass, DOMAIN)).version)
+
+    async def async_restore(self) -> bool:
+        """Start from the saved result of the last daily fetch, without a login.
+
+        The next fetch keeps its time, 24 h after the saved one; if that has
+        passed, it runs shortly after the start. Returns ``False`` if there is
+        nothing usable: no saved fetch, or one made with other options or by
+        another version of the integration.
+        """
+        await self._async_load()
+        assert self._stored is not None and self._profiles is not None
+        saved = self._stored.get("last_fetch")
+        if (
+            not saved
+            or saved.get("version") != await self._async_version()
+            or saved.get("options") != dict(self.config_entry.options)
+        ):
+            return False
+        try:
+            data = account_from_dict(saved["data"])
+            fetched = datetime.fromisoformat(saved["time"])
+            age = dt_util.utcnow() - fetched
+        except (AttributeError, KeyError, TypeError, ValueError) as err:
+            _LOGGER.debug("Ignoring the saved data: %s", type(err).__name__)
+            return False
+        self._minimal = _date(saved.get("minimal"))
+        for point in self._profile_points(data.delivery_points):
+            state = self._profiles.get(point.id) or {}
+            point.profile = profile_status(state.get("days") or {})
+        self.data = data
+        # Until the next fetch, which sets the usual interval again. A clock
+        # behind the saved time must not postpone it.
+        self._stale_start = age >= UPDATE_INTERVAL
+        self.update_interval = min(
+            max(UPDATE_INTERVAL - age, STALE_START_DELAY), UPDATE_INTERVAL
+        )
+        _LOGGER.debug("Started from data %s old", age)
+        if not self._stale_start:
+            # Otherwise the fetch that is about to run schedules the retries.
+            self._schedule_retry(data)
+        self._schedule_day_change()
+        return True
 
     async def async_shutdown(self) -> None:
         """Cancel a pending profile retry and the day-change timer."""
@@ -630,10 +773,9 @@ class SseEzonaCoordinator(DataUpdateCoordinator[AccountData]):
             self._unsub_retry = None
 
     async def _async_update_data(self) -> AccountData:
-        if self._stored is None:
-            self._stored = await self._store.async_load() or {}
-        if self._profiles is None:
-            self._profiles = await self._profile_store.async_load() or {}
+        self.update_interval = UPDATE_INTERVAL
+        await self._async_load()
+        assert self._stored is not None
         received: dict[str, dict[str, Any]] = {}
         self._cancel_retry()
         try:
@@ -642,6 +784,12 @@ class SseEzonaCoordinator(DataUpdateCoordinator[AccountData]):
         except (SseEzonaAuthError, SseEzonaUnsupportedLoginError) as err:
             raise ConfigEntryAuthFailed(str(err)) from err
         except SseEzonaError as err:
+            if self._stale_start:
+                # E.g. the network isn't up yet after a power cut. Like a
+                # failed setup, don't wait a day.
+                raise UpdateFailed(
+                    str(err), retry_after=STALE_START_RETRY_INTERVAL.total_seconds()
+                ) from err
             raise UpdateFailed(str(err)) from err
 
         now = dt_util.utcnow()
@@ -669,10 +817,20 @@ class SseEzonaCoordinator(DataUpdateCoordinator[AccountData]):
             points_state[point.id] = compute_prices(
                 point, points_state.get(point.id, {}), now, aid
             )
-        await self._store.async_save(self._stored)
+        # The prices' state is saved even if the import below fails.
+        await self._async_save_state()
         await self._import_profiles(data, received)
+        self._stale_start = False
         self._retry_login_rejected = False
         self._schedule_retry(data)
+        self._stored["last_fetch"] = {
+            "time": now.isoformat(),
+            "version": await self._async_version(),
+            "options": dict(options),
+            "minimal": self._minimal.isoformat() if self._minimal else None,
+            "data": account_to_dict(data),
+        }
+        await self._async_save_state()
         if self._unsub_day is None:
             self._schedule_day_change()
         return data
@@ -731,17 +889,29 @@ class SseEzonaCoordinator(DataUpdateCoordinator[AccountData]):
         if self._retries_left <= 0 or not self._missing_yesterday(data):
             return
         self._unsub_retry = async_call_later(
-            self.hass, PROFILE_RETRY_INTERVAL, self._async_retry_profiles
+            self.hass, PROFILE_RETRY_INTERVAL, self._start_retry
         )
 
-    async def _async_retry_profiles(self, _now: datetime) -> None:
-        """Fetch and import only the recent profile data."""
+    @callback
+    def _start_retry(self, _now: datetime) -> None:
+        """Run a retry as a task that unloading the entry cancels.
+
+        Otherwise it could write its state over that of a reloaded entry, or
+        recreate the files of a removed one.
+        """
         self._unsub_retry = None
+        self.config_entry.async_create_background_task(
+            self.hass, self._async_retry_profiles(), f"{DOMAIN} profile retry"
+        )
+
+    async def _async_retry_profiles(self) -> None:
+        """Fetch and import only the recent profile data."""
         data = self.data
         if data is None or not self._may_retry():
             return
         self._refill_retries()
         self._retries_left -= 1
+        await self._async_save_state()
         received: dict[str, dict[str, Any]] = {}
         try:
             async with self._session_lock, self.api.logged_in_session():
@@ -752,6 +922,7 @@ class SseEzonaCoordinator(DataUpdateCoordinator[AccountData]):
             # The daily fetch reports it and starts the reauthentication.
             _LOGGER.debug("Profile data retry login rejected: %s", err)
             self._retry_login_rejected = True
+            await self._async_save_state()
             return
         except SseEzonaError as err:
             # The daily fetch handles other errors too.

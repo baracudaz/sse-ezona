@@ -45,6 +45,12 @@ COMMODITY_ELECTRICITY = "ELECTRICITY"
 # log the user out of eZóna in the browser. Once a day is enough.
 UPDATE_INTERVAL = timedelta(hours=24)
 
+# When Home Assistant starts with saved data older than ``UPDATE_INTERVAL``,
+# the fetch runs this long after the start, and again at the second interval
+# until it succeeds.
+STALE_START_DELAY = timedelta(minutes=1)
+STALE_START_RETRY_INTERVAL = timedelta(minutes=15)
+
 # Yesterday's profile data appears in eZóna at an unknown time of day. When
 # the daily fetch doesn't find it, and again after midnight, only the profile
 # data is fetched again, at this interval, until it arrives: at most this many
