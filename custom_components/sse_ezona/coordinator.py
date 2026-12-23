@@ -889,12 +889,23 @@ class SseEzonaCoordinator(DataUpdateCoordinator[AccountData]):
         if self._retries_left <= 0 or not self._missing_yesterday(data):
             return
         self._unsub_retry = async_call_later(
-            self.hass, PROFILE_RETRY_INTERVAL, self._async_retry_profiles
+            self.hass, PROFILE_RETRY_INTERVAL, self._start_retry
         )
 
-    async def _async_retry_profiles(self, _now: datetime) -> None:
-        """Fetch and import only the recent profile data."""
+    @callback
+    def _start_retry(self, _now: datetime) -> None:
+        """Run a retry as a task that unloading the entry cancels.
+
+        Otherwise it could write its state over that of a reloaded entry, or
+        recreate the files of a removed one.
+        """
         self._unsub_retry = None
+        self.config_entry.async_create_background_task(
+            self.hass, self._async_retry_profiles(), f"{DOMAIN} profile retry"
+        )
+
+    async def _async_retry_profiles(self) -> None:
+        """Fetch and import only the recent profile data."""
         data = self.data
         if data is None or not self._may_retry():
             return

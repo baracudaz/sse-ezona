@@ -732,7 +732,8 @@ async def _advance(
 ) -> None:
     freezer.tick(delta)
     async_fire_time_changed(hass)
-    await hass.async_block_till_done()
+    # The retries run as background tasks.
+    await hass.async_block_till_done(wait_background_tasks=True)
 
 
 async def test_retry_until_yesterday_arrives(

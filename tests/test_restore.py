@@ -1,5 +1,6 @@
 """Tests for starting Home Assistant from the saved data."""
 
+import asyncio
 from datetime import timedelta
 from unittest.mock import patch
 
@@ -249,3 +250,33 @@ async def test_removing_the_entry_deletes_its_files(
         f"{DOMAIN}.{config_entry.entry_id}",
         f"{DOMAIN}.{config_entry.entry_id}.profile",
     } <= keys
+
+
+async def test_unloading_cancels_a_running_retry(
+    hass: HomeAssistant,
+    config_entry: MockConfigEntry,
+    fake_api: FakeApi,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """A retry in progress doesn't write its state after the entry is unloaded."""
+    fake_api.consumption[POINT_TWO_RATE]["enabledOperations"] = ["PROFILE_DATA"]
+    hass.config_entries.async_update_entry(
+        config_entry, options={CONF_PROFILE_IMPORT: [POINT_TWO_RATE]}
+    )
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+    started, cancelled = asyncio.Event(), asyncio.Event()
+
+    async def hang(*args: str) -> None:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.set()
+
+    with patch.object(fake_api, "get_profile_measurement", hang):
+        freezer.tick(timedelta(hours=3, minutes=1))
+        async_fire_time_changed(hass)
+        await asyncio.wait_for(started.wait(), 5)
+        assert await hass.config_entries.async_unload(config_entry.entry_id)
+    assert cancelled.is_set()
