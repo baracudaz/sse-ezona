@@ -20,7 +20,7 @@ Každé vybrané odberné miesto elektriny je v Home Assistante samostatné zari
 
 Údaje sa načítavajú raz denne. Ak je zapnutý import spotreby a údaje za včerajšok v eZóne ešte nie sú, integrácia ich skúsi načítať znova každé 3 hodiny, aj po polnoci, keď začne chýbať nový deň, spolu najviac štyrikrát za deň.
 
-Po reštarte Home Assistantu sa použijú naposledy načítané údaje, takže integrácia nespomaľuje štart a do eZóny sa zbytočne neprihlasuje. Ak sú staršie ako 24 hodín, nové sa načítajú krátko po štarte. Ak chcete údaje načítať hneď, integráciu znova načítajte.
+Po reštarte Home Assistantu sa použijú naposledy načítané údaje, takže integrácia nespomaľuje štart a do eZóny sa zbytočne neprihlasuje. Ak sú staršie ako 24 hodín, nové sa načítajú krátko po štarte. Ak chcete údaje načítať hneď, zvoľte v ponuke pri vašom účte **Znova načítať**.
 
 ### Import spotreby (voliteľný)
 
