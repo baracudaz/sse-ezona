@@ -1,5 +1,11 @@
 # Changelog
 
+## Version 0.5.2
+
+- **Bug fix**: The integration no longer slows down the start of Home Assistant. Until now every start waited for a login and the whole daily fetch (about 11 seconds). Now the sensors start from the data of the last fetch, saved in Home Assistant's storage, and the next fetch keeps its time, 24 hours after the last one. If that time has passed, it runs a minute after the start. A restart therefore no longer logs in, which could log you out of eZóna in the browser. Reloading the integration, changed options, a new password and an update of the integration still fetch right away
+- **Bug fix**: Restarting Home Assistant no longer resets the daily limit of 4 repeated consumption fetches
+- **Bug fix**: Removing the integration also deletes its stored data
+
 ## Version 0.5.1
 
 - **Bug fix**: After midnight, the integration now looks for the new day's consumption. Until now the retries started only after a daily fetch, and the daily fetch runs 24 hours after Home Assistant starts. If Home Assistant started in the evening, a new day appeared almost a day after eZóna published it. Now, while yesterday is missing, the recent profile data is fetched every 3 hours from midnight as well as after the daily fetch, at most 4 times a day in total, so a day has no more logins than before. Retries stop after a failed daily fetch or a rejected login until the next daily fetch succeeds (#45)
