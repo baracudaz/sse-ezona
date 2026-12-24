@@ -2,7 +2,7 @@
 colorlog==6.12.0
 # Not a direct dependency: the version homeassistant pins for its bluetooth
 # integration. The test harness fails with newer ones; bump with homeassistant.
-habluetooth==7.1.2
+habluetooth==10.0.1
 hassil==3.13.1
 homeassistant==2026.11.0
 pydantic==2.14.4
